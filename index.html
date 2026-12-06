@@ -1248,26 +1248,70 @@ function parseCSV(text) {
       continue;
     }
     // ZKB Sammelbuchung: Zeile mit Datum ist nur ein Container, darunter folgen
-    // Unterbuchungen ohne Datum (Betrag in Spalte "Amount details"). Container wird
-    // ignoriert, die Unterbuchungen erhalten das Datum des Containers.
+    // Unterbuchungen ohne Datum (Betrag in Spalte "Amount details", Währung in "Curr").
+    // Container wird ignoriert, die Unterbuchungen erhalten das Datum des Containers.
+    // Unterbuchungen in Fremdwährung werden anhand des Containerbetrags (CHF) umgerechnet.
     if (isZKBen) {
-      var subs = [], subSum = 0, j = i + 1;
+      var subs = [], j = i + 1;
       while (j < lines.length) {
         var sc = splitLine(lines[j], sep);
         if (sc.length < 4 || (sc[0]||"").trim() !== "" || !(sc[1]||"").trim()) break;
         var subAmt = parseFloat((sc[3]||"0").replace(/['\s]/g,"").replace(",",".")) || 0;
         if (subAmt <= 0) break;
-        subs.push({ desc: sc[1].replace(/\s+/g," ").trim(), amt: subAmt });
-        subSum += subAmt;
+        var subCur = ((sc[2]||"").trim().toUpperCase()) || "CHF";
+        var subPurpose = (sc[10]||"").replace(/\s+/g," ").trim();
+        var subDesc = sc[1].replace(/\s+/g," ").trim();
+        if (subPurpose && subDesc.toLowerCase().indexOf(subPurpose.toLowerCase()) === -1) subDesc = subPurpose + " – " + subDesc;
+        subs.push({ desc: subDesc, amt: subAmt, cur: subCur });
         j++;
       }
-      if (subs.length > 0 && Math.abs(subSum - Math.abs(amount)) < 0.015) {
-        var sign = amount < 0 ? -1 : 1;
+      if (subs.length > 0) {
+        var cAbs = Math.round(Math.abs(amount) * 100) / 100;
+        var chfSum = 0, forSum = 0, curs = {};
         subs.forEach(function(sb) {
-          rawRows.push({ date: date.toISOString(), amount: sign * sb.amt, desc: sb.desc, zkbRef: "", sub: true });
+          if (sb.cur === "CHF") chfSum += sb.amt; else { forSum += sb.amt; curs[sb.cur] = true; }
         });
-        i = j - 1; // Unterbuchungen überspringen
-        continue;
+        chfSum = Math.round(chfSum * 100) / 100; forSum = Math.round(forSum * 100) / 100;
+        var curList = Object.keys(curs);
+        var ok = false;
+        if (curList.length === 0) {
+          ok = Math.abs(chfSum - cAbs) < 0.015;
+        } else if (curList.length === 1) {
+          // Fremdwährungs-Total steht im Buchungstext, z.B. "Debit Mobile Banking (2), EUR 3857.51"
+          var mTot = (cols[1]||"").match(/(?:^|[\s,])([A-Z]{3})\s+(\d[\d'.,]*)\s*$/);
+          if (mTot && mTot[1] === curList[0]) {
+            var tot = parseFloat(mTot[2].replace(/'/g,"").replace(",",".")) || 0;
+            ok = Math.abs(forSum - tot) < 0.015 || Math.abs(forSum + chfSum - tot) < 0.015;
+          }
+          if (ok && cAbs - chfSum <= 0) ok = false;
+        }
+        if (ok) {
+          var sign = amount < 0 ? -1 : 1;
+          var rate = forSum > 0 ? (cAbs - chfSum) / forSum : 0; // CHF pro 1 Fremdwährungseinheit
+          var forRestChf = Math.round((cAbs - chfSum) * 100) / 100;
+          var lastFor = -1;
+          subs.forEach(function(sb, k) { if (sb.cur !== "CHF") lastFor = k; });
+          subs.forEach(function(sb, k) {
+            var chf, d = sb.desc;
+            if (sb.cur === "CHF") {
+              chf = sb.amt;
+            } else {
+              chf = Math.round(sb.amt * rate * 100) / 100;
+              if (k === lastFor) chf = Math.round(forRestChf * 100) / 100; // Rundungsrest auf letzte Fremdwährungs-Zeile
+              d += " (" + sb.cur + " " + sb.amt.toFixed(2) + ")";
+            }
+            rawRows.push({ date: date.toISOString(), amount: sign * chf, desc: d, zkbRef: "", sub: true });
+          });
+          // Rundungsrest bei mehreren Fremdwährungszeilen sauber verteilen
+          if (curList.length === 1) {
+            var forRows = rawRows.slice(rawRows.length - subs.length).filter(function(r, idx2) { return subs[idx2].cur !== "CHF"; });
+            var acc = 0;
+            forRows.forEach(function(r, idx3) { if (idx3 < forRows.length - 1) acc += Math.abs(r.amount); });
+            if (forRows.length > 1) forRows[forRows.length - 1].amount = sign * Math.round((forRestChf - acc) * 100) / 100;
+          }
+          i = j - 1; // Unterbuchungen überspringen
+          continue;
+        }
       }
     }
     rawRows.push({ date: date.toISOString(), amount: amount, desc: desc, zkbRef: zkbRef });
