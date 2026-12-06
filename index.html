@@ -839,15 +839,9 @@ function copyFsLog() {
     showToast('📋 Log kopiert');
   });
 }
+// Keine vordefinierten Kategorien: nur die zwei System-Kategorien, die die App intern braucht
+// (Fallback "Sonstiges" und "Nicht kategorisiert"). Alles andere legst du selbst an.
 const DEFAULT_CATS = {
-  lebensmittel:    { label:"Lebensmittel",         icon:"🛒", color:"#4ade80", kw:[] },
-  restaurant:      { label:"Restaurant",            icon:"🍽", color:"#fb923c", kw:[] },
-  transport:       { label:"Transport",             icon:"🚗", color:"#60a5fa", kw:[] },
-  shopping:        { label:"Shopping",              icon:"🛍", color:"#c084fc", kw:[] },
-  drogerie:        { label:"Drogerie",              icon:"🧴", color:"#2dd4bf", kw:[] },
-  medizin:         { label:"Ärzte / Medizin",       icon:"🏥", color:"#f87171", kw:[] },
-  wohnen:          { label:"Wohnen",                icon:"🏠", color:"#fbbf24", kw:[] },
-  freizeit:        { label:"Freizeit",              icon:"🎉", color:"#a3e635", kw:[] },
   sonstiges:       { label:"Sonstiges",             icon:"📦", color:"#94a3b8", kw:[] },
   unkategorisiert: { label:"Nicht kategorisiert",   icon:"❓", color:"#475569", kw:[] }
 };
@@ -911,7 +905,7 @@ async function fsLoadAll() {
   const catsSnap = await db.collection("shared").doc("data").collection("cats").get();
   if (catsSnap.empty) {
     fsLog('fsLoadAll: cats leer → schreibe Defaults', 'info');
-    Object.assign(CATS, DEFAULT_CATS);
+    Object.entries(DEFAULT_CATS).forEach(function([k, c]) { CATS[k] = { label: c.label, icon: c.icon, color: c.color, kw: [] }; });
     await fsSaveCats();
   } else {
     Object.keys(CATS).forEach(function(k) { delete CATS[k]; });
@@ -2707,11 +2701,39 @@ function removeDuplicates() {
 }
 
 function clearData(){
-  showConfirm("Alle Buchungen löschen? Diese Aktion kann nicht rückgängig gemacht werden.", function() {
-    allTxs=[]; activeMonth=null; activeCat=null; activeView=null; activeAccount="all";
-    saveTxs();
-    setAccount("all");
-    render();
+  showConfirm("Alle Daten löschen? Das entfernt alle Buchungen, alle Kategorien mit ihren Keywords (inkl. Aufteilungen). Es bleiben nur „Sonstiges“ und „Nicht kategorisiert“. Nicht rückgängig zu machen.", async function() {
+    showLoading("🗑 Lösche alles…");
+    try {
+      // 1. Buchungen
+      allTxs = []; activeMonth = null; activeCat = null; activeView = null; activeAccount = "all"; catStates = {};
+      try { localStorage.setItem("finanzcheck_txs", "[]"); } catch(e) {}
+      await fsSaveTxs(); // Vollschreiben mit leerer Liste = alle Dokumente löschen
+
+      // 2. Kategorien + Keywords auf Standard zurücksetzen (lokal)
+      Object.keys(CATS).forEach(function(k) { delete CATS[k]; });
+      Object.entries(DEFAULT_CATS).forEach(function([k, c]) {
+        CATS[k] = { label: c.label, icon: c.icon, color: c.color, kw: [] };
+      });
+
+      // 3. Kategorien in Firestore: alte Dokumente (auch eigene Kategorien) löschen, Standard neu schreiben
+      if (currentUser) {
+        const col = db.collection("shared").doc("data").collection("cats");
+        const snap = await col.get();
+        const b = db.batch();
+        snap.docs.forEach(function(d) { b.delete(d.ref); });
+        await b.commit();
+        await fsSaveCats(); // Vollschreiben der Standard-Kategorien
+      }
+      fsLog('clearData: Buchungen, Keywords und eigene Kategorien gelöscht', 'ok');
+      showToast("🗑 Alles gelöscht");
+    } catch(e) {
+      fsLog('clearData FEHLER: ' + (e.code || e.message), 'err');
+      showToast("❌ Löschen fehlgeschlagen: " + (e.code || e.message || "Fehler"));
+    } finally {
+      hideLoading();
+      setAccount("all");
+      render();
+    }
   });
 }
 
