@@ -336,7 +336,14 @@
       width: 100%; aspect-ratio: 1; border-radius: 50%; cursor: pointer;
       border: 2px solid transparent; transition: transform .15s, opacity .15s;
     }
-    .color-swatch.selected { border-color: white; transform: scale(1.2); }
+    .color-swatch {
+      position: relative; display: flex; align-items: center; justify-content: center;
+      font-size: 15px; font-weight: 800; color: #0f172a;
+    }
+    .color-swatch.selected { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px #fff; transform: scale(1.1); }
+    .color-swatch.used { filter: brightness(0.45); cursor: not-allowed; }
+    .color-swatch.custom { background: conic-gradient(#f87171,#fbbf24,#4ade80,#38bdf8,#c084fc,#f87171); color: #fff; overflow: hidden; }
+    .color-swatch.custom input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
     .settings-del-cat {
       background: none; border: none; color: var(--red); font-size: 16px; cursor: pointer; padding: 2px 4px;
     }
@@ -392,6 +399,11 @@
       placeholder="Keyword eingeben..."
       onkeydown="if(event.key==='Enter')closeKwPopup(true)"
     />
+    <div style="font-size:12px;color:var(--muted);margin:-6px 0 8px">Optional: nur bei einem bestimmten Betrag (z.B. ab 50 → Benzin)</div>
+    <div style="display:flex;gap:8px;margin-bottom:16px">
+      <input id="kw-popup-min" type="number" inputmode="decimal" step="0.01" min="0" placeholder="ab …" style="flex:1;min-width:0;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:var(--text);font-size:16px;outline:none">
+      <input id="kw-popup-max" type="number" inputmode="decimal" step="0.01" min="0" placeholder="unter …" style="flex:1;min-width:0;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:var(--text);font-size:16px;outline:none">
+    </div>
     <div style="display:flex;gap:10px;">
       <button onclick="closeKwPopup(false)" style="flex:1;padding:11px;border-radius:12px;border:1px solid var(--border);background:transparent;color:var(--muted);font-size:14px;font-weight:600;cursor:pointer">Ohne Keyword</button>
       <button onclick="closeKwPopup(true)" style="flex:1;padding:11px;border-radius:12px;border:none;background:var(--accent);color:#0f172a;font-size:14px;font-weight:700;cursor:pointer">Speichern</button>
@@ -520,6 +532,12 @@
     <div>
       <div style="font-size:12px;color:var(--muted);margin-bottom:8px">FARBE</div>
       <div class="color-swatches" id="color-swatches"></div>
+      <div id="color-status" style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);flex-wrap:wrap"></div>
+    </div>
+    <div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px">OBERKATEGORIE (optional)</div>
+      <input id="new-cat-group-input" list="group-list" class="new-cat-name-input" placeholder="z.B. Wohnen, Mobilität, Freizeit" style="width:100%;box-sizing:border-box" autocomplete="off">
+      <datalist id="group-list"></datalist>
     </div>
     <label style="display:flex;align-items:center;gap:12px;cursor:pointer;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px 14px">
       <input type="checkbox" id="new-cat-fixed-input" style="width:22px;height:22px;accent-color:var(--accent);flex-shrink:0">
@@ -857,13 +875,13 @@ async function fsSaveCats(changedKey) {
       // Single cat update
       fsLog('fsSaveCats: update "' + changedKey + '"', 'info');
       const cat = CATS[changedKey];
-      await col.doc(changedKey).set({ label: cat.label, icon: cat.icon, color: cat.color, kw: cat.kw || [], fixed: !!cat.fixed });
+      await col.doc(changedKey).set({ label: cat.label, icon: cat.icon, color: cat.color, kw: cat.kw || [], fixed: !!cat.fixed, rules: cat.rules || [], group: cat.group || "" });
     } else {
       // Full write (first run / migration)
       fsLog('fsSaveCats: Vollschreiben (' + Object.keys(CATS).length + ' Kategorien)', 'info');
       const batch = db.batch();
       Object.entries(CATS).forEach(function([key, cat]) {
-        batch.set(col.doc(key), { label: cat.label, icon: cat.icon, color: cat.color, kw: cat.kw || [], fixed: !!cat.fixed });
+        batch.set(col.doc(key), { label: cat.label, icon: cat.icon, color: cat.color, kw: cat.kw || [], fixed: !!cat.fixed, rules: cat.rules || [], group: cat.group || "" });
       });
       await batch.commit();
     }
@@ -889,7 +907,7 @@ async function fsLoadAll() {
     Object.keys(CATS).forEach(function(k) { delete CATS[k]; });
     catsSnap.docs.forEach(function(d) {
       const data = d.data();
-      CATS[d.id] = { label: data.label, icon: data.icon, color: data.color, kw: data.kw || [], fixed: !!data.fixed };
+      CATS[d.id] = { label: data.label, icon: data.icon, color: data.color, kw: data.kw || [], fixed: !!data.fixed, rules: data.rules || [], group: data.group || "" };
     });
     fsLog('fsLoadAll: ' + catsSnap.docs.length + ' Kategorien geladen', 'ok');
   }
@@ -1023,8 +1041,41 @@ function kwMatch(text, kw) {
   return before && after;
 }
 
-function categorize(desc) {
+// Betrags-Regel: gilt, wenn |Betrag| >= min (falls gesetzt) und < max (falls gesetzt)
+function amountInRule(r, amt) {
+  const a = Math.abs(amt);
+  return (r.min == null || a >= r.min) && (r.max == null || a < r.max);
+}
+function ruleLabel(r) {
+  if (r.min != null && r.max != null) return "von " + r.min + " bis unter " + r.max;
+  if (r.min != null) return "ab " + r.min;
+  return "unter " + r.max;
+}
+function addAmountRule(catKey, kw, min, max) {
+  kw = (kw || "").toLowerCase().trim();
+  if (!kw || !CATS[catKey] || (min == null && max == null)) return false;
+  if (!CATS[catKey].rules) CATS[catKey].rules = [];
+  if (CATS[catKey].rules.some(r => r.kw === kw && r.min === min && r.max === max)) return false;
+  CATS[catKey].rules.push({ kw: kw, min: min, max: max });
+  fsSaveCats(catKey).catch(function(e){ showToast("⚠️ Regel nicht gespeichert"); });
+  return true;
+}
+
+function categorize(desc, amount) {
   const l = (desc||"").toLowerCase();
+  // 1. Betrags-Regeln (Keyword + Betragsbereich); bei mehreren Treffern gewinnt der engste Bereich
+  if (amount != null) {
+    let best = null, bestSpan = Infinity;
+    for (const [k,c] of Object.entries(CATS)) {
+      (c.rules || []).forEach(function(r) {
+        if (!kwMatch(l, r.kw) || !amountInRule(r, amount)) return;
+        const span = (r.max == null ? Infinity : r.max) - (r.min == null ? 0 : r.min);
+        if (best === null || span < bestSpan) { best = k; bestSpan = span; }
+      });
+    }
+    if (best) return best;
+  }
+  // 2. normale Keywords
   for (const [k,c] of Object.entries(CATS)) {
     if (k==="sonstiges" || k==="unkategorisiert") continue;
     if ((c.kw||[]).some(function(w){ return kwMatch(l, w); })) return k;
@@ -1223,7 +1274,7 @@ function parseCSV(text) {
     for (var r = 0; r < rawRows.length; r++) {
       var row = rawRows[r];
       if (row.sub) { // Unterbuchungen nie deduplizieren (können identisch sein)
-        txs.push({ date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc), bank: bank, _zkbRef: "", sub: true });
+        txs.push({ date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc, row.amount), bank: bank, _zkbRef: "", sub: true });
         continue;
       }
       var key = row.date.slice(0,10) + "|" + row.amount + "|" + row.desc.toLowerCase().replace(/\s+/g," ");
@@ -1231,11 +1282,11 @@ function parseCSV(text) {
         dedupCount++;
         var idx = seen[key];
         if (row.zkbRef && !txs[idx]._zkbRef) {
-          txs[idx] = { date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc), bank: bank, _zkbRef: row.zkbRef };
+          txs[idx] = { date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc, row.amount), bank: bank, _zkbRef: row.zkbRef };
         }
       } else {
         seen[key] = txs.length;
-        txs.push({ date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc), bank: bank, _zkbRef: row.zkbRef });
+        txs.push({ date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc, row.amount), bank: bank, _zkbRef: row.zkbRef });
       }
     }
     // Strip internal dedup field — always include ignored: false explicitly
@@ -1244,7 +1295,7 @@ function parseCSV(text) {
   }
 
   txs = rawRows.map(function(row) {
-    var o = { date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc), bank: bank, ignored: false };
+    var o = { date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc, row.amount), bank: bank, ignored: false };
     if (row.sub) o.sub = true;
     return o;
   });
@@ -1458,6 +1509,7 @@ function migrateTxs() {
 }
 let activeMonth = null;
 let activeCat = null;
+let activeGroup = null; // Filter nach Oberkategorie
 let activeFixed = null; // null | "fix" | "var" (Filter der Buchungsliste)
 let activeView = null; // null | "exp" | "inc"
 let _newCatFromPicker = null; // Index der Buchung, wenn die neue Kategorie direkt aus dem Kategorie-Dialog erstellt wird
@@ -1648,24 +1700,38 @@ function pickCat(newCat) {
   document.getElementById("kw-popup-sub").textContent = `Buchung: „${tx.description || ""}"`;
   const input = document.getElementById("kw-popup-input");
   input.value = suggested;
+  document.getElementById("kw-popup-min").value = "";
+  document.getElementById("kw-popup-max").value = "";
   const overlay = document.getElementById("kw-popup-overlay");
   overlay.style.display = "flex";
   setTimeout(function() { input.focus(); input.select(); }, 80);
 }
 
+function readAmt(id) {
+  const n = parseFloat((document.getElementById(id).value || "").replace(",", "."));
+  return isNaN(n) || n < 0 ? null : n;
+}
+
 function closeKwPopup(save) {
-  const overlay = document.getElementById("kw-popup-overlay");
-  overlay.style.display = "none";
   const kw = save ? document.getElementById("kw-popup-input").value.toLowerCase().trim() : null;
-  applyPickCat(_pendingPickCat.newCat, kw);
+  let rule = null;
+  if (save && kw) {
+    const mn = readAmt("kw-popup-min"), mx = readAmt("kw-popup-max");
+    if (mn != null && mx != null && mn >= mx) { showToast("⚠️ „ab“ muss kleiner sein als „unter“"); return; }
+    if (mn != null || mx != null) rule = { min: mn, max: mx };
+  }
+  document.getElementById("kw-popup-overlay").style.display = "none";
+  applyPickCat(_pendingPickCat.newCat, kw, rule);
   _pendingPickCat = null;
 }
 
-function applyPickCat(newCat, kw) {
+function applyPickCat(newCat, kw, rule) {
   if (pickerTxIndex === null) return;
   const tx = allTxs[pickerTxIndex];
   const oldCat = tx.category;
-  if (kw) {
+  if (kw && rule) {
+    addAmountRule(newCat, kw, rule.min, rule.max); // Keyword nur für diesen Betragsbereich
+  } else if (kw) {
     addUserKw(newCat, kw);
     if (oldCat && oldCat !== newCat) removeUserKw(oldCat, kw);
   }
@@ -1680,7 +1746,7 @@ function applyPickCat(newCat, kw) {
     allTxs.forEach(function(t, i) {
       if (i === pickerTxIndex) return;
       if (t.manual) return;
-      if (kwMatch(t.description || "", kw)) {
+      if (kwMatch(t.description || "", kw) && (!rule || amountInRule(rule, t.amount))) {
         t.category = newCat;
         changedIndices.push(i);
         reCatCount++;
@@ -1849,16 +1915,24 @@ function renderSettings() {
         + Neue Kategorie erstellen
       </button>
     </div>`;
-  const catBlocks = Object.entries(CATS).map(([k,c])=>{
+  const catBlocks = Object.entries(CATS).sort((a, b) => {
+    const ga = (a[1].group || "").trim(), gb = (b[1].group || "").trim();
+    if (ga === gb) return 0;
+    if (!ga) return 1; if (!gb) return -1;
+    return ga.localeCompare(gb, "de");
+  }).map(([k,c], i, arr)=>{
+    const g = (c.group || "").trim(), prevG = i > 0 ? (arr[i-1][1].group || "").trim() : null;
+    const anyGroup = arr.some(e => (e[1].group || "").trim());
+    const header = anyGroup && g !== prevG ? `<div style="padding:8px 20px;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;background:var(--surface2)">${g ? "📂 " + esc(g) : "Ohne Oberkategorie"}</div>` : "";
     const kwCount = (c.kw||[]).length;
     const txCount = expandSplits(allTxs).filter(t => t.category === k).length;
-    return `
+    return header + `
     <div onclick="openCatDetail('${k}')" style="display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--border);cursor:pointer;active:background:var(--surface2)">
       <div style="width:40px;height:40px;border-radius:12px;background:${c.color}22;color:${c.color};display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0">${c.icon}</div>
       <div style="flex:1;min-width:0">
         <div style="font-size:15px;font-weight:600">${esc(c.label)}</div>
         <div style="font-size:12px;color:var(--muted);margin-top:2px">
-          ${c.fixed ? "🔒 Fix · " : ""}${kwCount > 0 ? `${kwCount} Keywords` : "Keine Keywords"}
+          ${c.fixed ? "🔒 Fix · " : ""}${kwCount > 0 ? `${kwCount} Keywords` : "Keine Keywords"}${(c.rules||[]).length ? ` · ${(c.rules||[]).length} Regel${(c.rules||[]).length !== 1 ? "n" : ""}` : ""}
           ${txCount > 0 ? ` · ${txCount} Buchungen` : ""}
         </div>
       </div>
@@ -1950,6 +2024,7 @@ function openCatDetail(catKey) {
   const totalAmt = expandSplits(allTxs).filter(t => t.category === catKey && t.amount < 0)
     .reduce((s,t) => s + Math.abs(t.amount), 0);
 
+  const removed = []; // keine eingebauten Keywords mehr
   const activeBuiltIn = builtInKws.filter(w => !removed.includes(w));
   const allActive = [...activeBuiltIn, ...myKws];
 
@@ -1988,6 +2063,25 @@ function openCatDetail(catKey) {
       </div>
       <div style="font-size:11px;color:var(--muted);margin-top:8px">● = eingebaut &nbsp;·&nbsp; Durchgestrichen = deaktiviert (tippen zum Wiederherstellen)</div>
     </div>
+
+    ${catKey !== 'unkategorisiert' && catKey !== 'sonstiges' ? `
+    <div style="padding:16px 20px;border-bottom:1px solid var(--border)">
+      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:10px;font-weight:600">Betrags-Regeln</div>
+      <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px">
+        ${(c.rules || []).length ? c.rules.map((r, i) => `
+          <div style="display:flex;align-items:center;gap:8px;background:var(--surface2);border-radius:10px;padding:8px 12px;font-size:13px">
+            <span style="flex:1"><strong>${esc(r.kw)}</strong> · ${esc(ruleLabel(r))}</span>
+            <button onclick="delRuleFromDetail('${catKey}',${i})" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:18px;padding:0 2px">×</button>
+          </div>`).join("") : `<span style="color:var(--muted);font-size:13px">Keine Regeln</span>`}
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Gleicher Laden, je nach Betrag eine andere Kategorie (Betrag in der Währung des Kontos).</div>
+      <input id="rule-kw" placeholder="Keyword, z.B. coop pronto" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px 12px;color:var(--text);font-size:16px;outline:none;margin-bottom:8px">
+      <div style="display:flex;gap:8px">
+        <input id="rule-min" type="number" inputmode="decimal" step="0.01" min="0" placeholder="ab …" style="flex:1;min-width:0;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px 12px;color:var(--text);font-size:16px;outline:none">
+        <input id="rule-max" type="number" inputmode="decimal" step="0.01" min="0" placeholder="unter …" style="flex:1;min-width:0;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px 12px;color:var(--text);font-size:16px;outline:none">
+        <button onclick="addRuleFromDetail('${catKey}')" style="background:var(--accent);color:#0f172a;border:none;border-radius:10px;padding:9px 14px;font-size:14px;font-weight:700;cursor:pointer">+</button>
+      </div>
+    </div>` : ""}
 
     <div style="padding:16px 20px">
       <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;font-weight:600">Keyword hinzufügen</div>
@@ -2035,7 +2129,7 @@ function reCategorizeAll() {
   const changedIndices = [];
   allTxs.forEach(function(t, i) {
     if (t.manual) return;
-    const newCat = categorize(t.description);
+    const newCat = categorize(t.description, t.amount);
     if (newCat !== t.category) {
       t.category = newCat;
       changedIndices.push(i);
@@ -2050,6 +2144,32 @@ function reCategorizeAll() {
     fsLog('Neu kategorisieren: keine Änderungen', 'info');
     showToast("✅ Alle Buchungen bereits aktuell");
   }
+}
+
+function addRuleFromDetail(catKey) {
+  const kw = (document.getElementById("rule-kw").value || "").toLowerCase().trim();
+  const mn = readAmt("rule-min"), mx = readAmt("rule-max");
+  if (!kw) { showToast("⚠️ Bitte ein Keyword eingeben"); return; }
+  if (mn == null && mx == null) { showToast("⚠️ Bitte „ab“ und/oder „unter“ ausfüllen"); return; }
+  if (mn != null && mx != null && mn >= mx) { showToast("⚠️ „ab“ muss kleiner sein als „unter“"); return; }
+  if (!addAmountRule(catKey, kw, mn, mx)) { showToast("ℹ️ Diese Regel gibt es schon"); return; }
+  const rule = { min: mn, max: mx };
+  const changed = [];
+  allTxs.forEach(function(t, i) {
+    if (!t.manual && !t.splits && kwMatch(t.description || "", kw) && amountInRule(rule, t.amount) && t.category !== catKey) {
+      t.category = catKey; changed.push(i);
+    }
+  });
+  if (changed.length) { saveTxs(changed); render(); }
+  openCatDetail(catKey);
+  showToast(changed.length ? `✅ Regel gespeichert · ${changed.length} Buchung${changed.length !== 1 ? "en" : ""} neu kategorisiert` : "✅ Regel gespeichert");
+}
+
+function delRuleFromDetail(catKey, idx) {
+  if (!CATS[catKey] || !CATS[catKey].rules) return;
+  CATS[catKey].rules.splice(idx, 1);
+  fsSaveCats(catKey).catch(function(e){ showToast("⚠️ Nicht gespeichert"); });
+  openCatDetail(catKey);
 }
 
 function addKwFromDetail(catKey) {
@@ -2128,11 +2248,20 @@ function openNewCat() {
   document.getElementById("new-cat-emoji-preview").textContent = "✨";
   document.getElementById("new-cat-name-input").value = "";
   document.getElementById("new-cat-fixed-input").checked = false;
-  selectedColor = PALETTE[5];
-  document.getElementById("color-swatches").innerHTML = renderSwatches(null);
+  document.getElementById("new-cat-group-input").value = "";
+  fillGroupList();
+  selectedColor = firstFreeColor(null); // nur freie Farben vorschlagen (null, wenn alle vergeben sind)
+  refreshColorPicker();
   document.querySelectorAll(".bottom-sheet").forEach(s=>s.classList.remove("open"));
   document.getElementById("backdrop").classList.add("open");
   document.getElementById("new-cat-sheet").classList.add("open");
+}
+
+function groupNames() {
+  return [...new Set(Object.values(CATS).map(c => (c.group || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "de"));
+}
+function fillGroupList() {
+  document.getElementById("group-list").innerHTML = groupNames().map(g => `<option value="${esc(g)}">`).join("");
 }
 
 function openNewCatFromPicker() {
@@ -2155,8 +2284,10 @@ function openEditCat() {
   document.getElementById("new-cat-emoji-preview").textContent = c.icon || "✨";
   document.getElementById("new-cat-name-input").value = c.label || "";
   document.getElementById("new-cat-fixed-input").checked = !!c.fixed;
-  selectedColor = c.color || PALETTE[5];
-  document.getElementById("color-swatches").innerHTML = renderSwatches(_editCatKey);
+  document.getElementById("new-cat-group-input").value = c.group || "";
+  fillGroupList();
+  selectedColor = c.color || firstFreeColor(_editCatKey);
+  refreshColorPicker();
   document.querySelectorAll(".bottom-sheet").forEach(s=>s.classList.remove("open"));
   document.getElementById("backdrop").classList.add("open");
   document.getElementById("new-cat-sheet").classList.add("open");
@@ -2169,38 +2300,61 @@ function closeNewCat() {
 }
 
 function colorDistance(a, b) {
-  // Simple RGB distance to detect similar colors
+  // Einfacher RGB-Abstand, um gleiche/sehr ähnliche Farben zu erkennen
   const hex = h => [parseInt(h.slice(1,3),16), parseInt(h.slice(3,5),16), parseInt(h.slice(5,7),16)];
   const [r1,g1,b1] = hex(a), [r2,g2,b2] = hex(b);
   return Math.sqrt((r1-r2)**2 + (g1-g2)**2 + (b1-b2)**2);
 }
 
-function renderSwatches(excludeKey) {
-  // Collect colors already in use (excluding the cat being edited)
-  const usedColors = Object.entries(CATS)
+// Farben, die schon von anderen Kategorien benutzt werden (die gerade bearbeitete zählt nicht)
+function usedCatColors(excludeKey) {
+  return Object.entries(CATS)
     .filter(([k]) => k !== excludeKey)
-    .map(([, v]) => v.color?.toLowerCase())
-    .filter(Boolean);
-
-  return PALETTE.map(c => {
-    const isSimilar = usedColors.some(u => colorDistance(c, u) < 60);
-    const isSelected = c === selectedColor;
-    const dimStyle = isSimilar && !isSelected
-      ? "opacity:0.25;cursor:not-allowed;transform:none!important"
-      : "";
-    const title = isSimilar && !isSelected ? "Ähnlich wie eine bestehende Kategorie" : "";
-    return `<div class="color-swatch${isSelected ? " selected" : ""}"
-      style="background:${c};${dimStyle}"
-      title="${title}"
-      onclick="${isSimilar && !isSelected ? '' : `selectColor('${c}')`}"></div>`;
-  }).join("");
+    .map(([, v]) => (v.color || "").toLowerCase())
+    .filter(c => /^#[0-9a-f]{6}$/.test(c));
+}
+function isColorUsed(c, used) { return used.some(u => colorDistance(c.toLowerCase(), u) < 25); }
+function firstFreeColor(excludeKey) {
+  const used = usedCatColors(excludeKey);
+  return PALETTE.find(c => !isColorUsed(c, used)) || null;
 }
 
-function selectColor(c) {
-  selectedColor = c;
-  document.querySelectorAll(".color-swatch").forEach(el=>{
-    el.classList.toggle("selected", el.style.background===c || el.style.backgroundColor===c);
+function renderSwatches(excludeKey) {
+  const used = usedCatColors(excludeKey);
+  const sel = (selectedColor || "").toLowerCase();
+  const inPalette = PALETTE.some(c => c.toLowerCase() === sel);
+  const tiles = PALETTE.map(c => {
+    const isSel = c.toLowerCase() === sel;
+    const isUsed = isColorUsed(c, used) && !isSel;
+    return `<div class="color-swatch${isSel ? " selected" : ""}${isUsed ? " used" : ""}"
+      style="background:${c}"
+      title="${isUsed ? "Schon von einer anderen Kategorie benutzt" : c}"
+      ${isUsed ? "" : `onclick="selectColor('${c}')"`}>${isSel ? "✓" : ""}</div>`;
   });
+  // Eigene Farbe: Kachel mit Farbwähler. Ist die gewählte Farbe nicht in der Palette, zeigt die Kachel sie an.
+  const customSel = sel && !inPalette;
+  tiles.push(`<div class="color-swatch custom${customSel ? " selected" : ""}" style="${customSel ? "background:" + selectedColor : ""}" title="Eigene Farbe definieren">
+      ${customSel ? "✓" : "＋"}<input type="color" value="${customSel ? sel : "#60a5fa"}" onchange="pickCustomColor(this.value)">
+    </div>`);
+  return tiles.join("");
+}
+
+function refreshColorPicker() {
+  document.getElementById("color-swatches").innerHTML = renderSwatches(_editCatKey);
+  const allUsed = firstFreeColor(_editCatKey) === null;
+  const chosen = selectedColor
+    ? `<span style="display:inline-block;width:16px;height:16px;border-radius:50%;background:${selectedColor};border:2px solid #fff"></span><span style="color:var(--text)">Gewählt: ${esc(selectedColor)}</span>`
+    : `<span>Keine Farbe gewählt</span>`;
+  document.getElementById("color-status").innerHTML = chosen
+    + (allUsed ? `<span style="width:100%;color:#fbbf24">Alle Palettenfarben sind vergeben – tippe auf ＋, um eine eigene Farbe zu definieren.</span>` : "");
+}
+
+function selectColor(c) { selectedColor = c; refreshColorPicker(); }
+
+function pickCustomColor(c) {
+  if (isColorUsed(c, usedCatColors(_editCatKey))) { showToast("⚠️ Diese Farbe ist schon vergeben"); refreshColorPicker(); return; }
+  selectedColor = c.toLowerCase();
+  refreshColorPicker();
 }
 function focusEmojiInput() { document.getElementById("new-cat-emoji-input").focus(); }
 function updateEmojiPreview() {
@@ -2212,6 +2366,7 @@ function saveNewCat() {
   const emoji = document.getElementById("new-cat-emoji-input").value.trim() || "📁";
   const name = document.getElementById("new-cat-name-input").value.trim();
   if (!name) { showToast("⚠️ Bitte einen Namen eingeben"); return; }
+  if (!selectedColor) { showToast("⚠️ Bitte eine Farbe wählen"); return; }
 
   if (_editCatKey) {
     // EDIT mode: update icon, label, color for any category
@@ -2220,6 +2375,7 @@ function saveNewCat() {
     CATS[key].icon  = emoji;
     CATS[key].color = selectedColor;
     CATS[key].fixed = document.getElementById("new-cat-fixed-input").checked;
+    CATS[key].group = document.getElementById("new-cat-group-input").value.trim();
     fsSaveCats(key).catch(function(e){ showToast("⚠️ Kategorie nicht gespeichert"); });
     closeAllSheets(); render(); renderSettings();
     showToast(`✅ „${name}" gespeichert`);
@@ -2228,7 +2384,7 @@ function saveNewCat() {
 
   // CREATE mode
   const key = "custom_" + name.toLowerCase().replace(/\s+/g,"_").replace(/[^a-z0-9_]/g,"") + "_" + Date.now();
-  CATS[key] = { label: name, icon: emoji, color: selectedColor, kw: [], fixed: document.getElementById("new-cat-fixed-input").checked };
+  CATS[key] = { label: name, icon: emoji, color: selectedColor, kw: [], fixed: document.getElementById("new-cat-fixed-input").checked, group: document.getElementById("new-cat-group-input").value.trim() };
   fsSaveCats(key).catch(function(e){ showToast("⚠️ Kategorie nicht gespeichert"); });
   if (_newCatFromPicker !== null) {
     // Aus dem Kategorie-Dialog heraus erstellt: Buchung direkt dieser Kategorie zuordnen
@@ -2382,18 +2538,36 @@ function render() {
 
   drawPie(document.getElementById("pie"), catData);
 
-  document.getElementById("cat-rows").innerHTML = catData.map(c=>
-    `<div class="cat-row" onclick="selCat('${c.key}')">
+  const catRow = (c, indent) =>
+    `<div class="cat-row" style="${indent ? "padding-left:14px" : ""}" onclick="selCat('${c.key}')">
       <span class="dot" style="background:${c.color}"></span>
       <span style="font-size:11px">${c.icon}</span>
       <span class="cat-name">${esc(c.label)}${(CATS[c.key]&&CATS[c.key].fixed)?" 🔒":""}</span>
       <span class="cat-amt">${fmtSummary(-c.value, acc)}</span>
-    </div>`
-  ).join("") || `<div style="color:var(--muted);font-size:13px;padding:6px">Keine Ausgaben</div>`;
+    </div>`;
+  // Oberkategorien: Kategorien mit gleicher Oberkategorie zusammenfassen (Summe im Kopf)
+  const grp = {}, ungrouped = [];
+  catData.forEach(c => {
+    const g = ((CATS[c.key] || {}).group || "").trim();
+    if (g) (grp[g] = grp[g] || { name: g, total: 0, items: [] }, grp[g].total += c.value, grp[g].items.push(c));
+    else ungrouped.push(c);
+  });
+  const grpList = Object.values(grp).sort((a, b) => b.total - a.total);
+  document.getElementById("cat-rows").innerHTML = (grpList.map(g =>
+    `<div class="cat-row" style="font-weight:700;margin-top:4px;${activeGroup===g.name?"background:var(--surface2);border-radius:8px":""}" onclick="toggleGroup('${escJs(g.name)}')">
+      <span style="font-size:11px">📂</span>
+      <span class="cat-name">${esc(g.name)}</span>
+      <span class="cat-amt">${fmtSummary(-g.total, acc)}</span>
+    </div>` + g.items.map(c => catRow(c, true)).join("")
+  ).join("") + (grpList.length && ungrouped.length ? `<div style="font-size:10px;color:var(--muted);margin:6px 0 2px;text-transform:uppercase">Ohne Oberkategorie</div>` : "")
+  + ungrouped.map(c => catRow(c, false)).join(""))
+  || `<div style="color:var(--muted);font-size:13px;padding:6px">Keine Ausgaben</div>`;
 
   // Determine which transactions to show based on activeView / activeCat
   let baseList;
-  if (activeFixed) {
+  if (activeGroup) {
+    baseList = mExp.filter(t => ((CATS[t.category] || {}).group || "") === activeGroup);
+  } else if (activeFixed) {
     baseList = mExp.filter(t => isFix(t) === (activeFixed === "fix"));
   } else if (activeCat) {
     baseList = mExp.filter(t=>t.category===activeCat);
@@ -2484,9 +2658,10 @@ function selectYear(y) {
 }
 
 
-function selCat(k){ activeCat=activeCat===k?null:k; activeView=null; activeFixed=null; render(); }
-function toggleFixed(w){ activeFixed = activeFixed===w ? null : w; activeCat=null; activeView=null; render(); }
-function toggleView(v){ activeView = activeView===v ? null : v; activeCat=null; activeFixed=null; render(); }
+function selCat(k){ activeCat=activeCat===k?null:k; activeView=null; activeFixed=null; activeGroup=null; render(); }
+function toggleGroup(g){ activeGroup = activeGroup===g ? null : g; activeCat=null; activeView=null; activeFixed=null; render(); }
+function toggleFixed(w){ activeFixed = activeFixed===w ? null : w; activeCat=null; activeView=null; activeGroup=null; render(); }
+function toggleView(v){ activeView = activeView===v ? null : v; activeCat=null; activeFixed=null; activeGroup=null; render(); }
 
 async function handleFile(file) {
   document.getElementById("loading").style.display="flex";
@@ -2704,7 +2879,7 @@ function clearData(){
     showLoading("🗑 Lösche alles…");
     try {
       // 1. Buchungen
-      allTxs = []; activeMonth = null; activeCat = null; activeView = null; activeFixed = null; activeAccount = "all"; catStates = {};
+      allTxs = []; activeMonth = null; activeCat = null; activeView = null; activeFixed = null; activeGroup = null; activeAccount = "all"; catStates = {};
       try { localStorage.setItem("finanzcheck_txs", "[]"); } catch(e) {}
 
       // 2. Kategorien + Keywords auf Standard zurücksetzen (lokal)
