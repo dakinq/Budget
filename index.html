@@ -521,6 +521,24 @@
   </div>
 </div>
 
+<!-- ── SPLIT SHEET ── -->
+<div class="bottom-sheet" id="split-sheet">
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-header">
+    <span class="sheet-title">✂️ Buchung aufteilen</span>
+    <button onclick="closeAllSheets()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
+  </div>
+  <div class="sheet-scroll-inner" style="padding:12px 16px 24px">
+    <div id="split-desc" style="font-size:12px;color:var(--muted);word-break:break-word;margin-bottom:4px"></div>
+    <div id="split-total" style="font-size:15px;font-weight:700;margin-bottom:12px"></div>
+    <div id="split-rows"></div>
+    <button onclick="splitAddRow()" style="width:100%;padding:9px;border-radius:10px;border:1px dashed var(--border);background:transparent;color:var(--muted);font-size:13px;cursor:pointer;margin:4px 0 12px">+ Weitere Kategorie</button>
+    <div id="split-status" style="font-size:13px;font-weight:600;margin-bottom:12px"></div>
+    <button id="split-save-btn" onclick="saveSplit()" style="width:100%;background:var(--accent);color:#0f172a;border:none;border-radius:12px;padding:12px;font-size:15px;font-weight:700;cursor:pointer">Aufteilung speichern</button>
+    <button id="split-remove-btn" onclick="removeSplit()" style="display:none;width:100%;margin-top:8px;background:transparent;color:#f87171;border:1px solid #f8717144;border-radius:12px;padding:11px;font-size:14px;font-weight:600;cursor:pointer">Aufteilung entfernen</button>
+  </div>
+</div>
+
 <!-- ── IGNORED SHEET ── -->
 <div class="bottom-sheet" id="ignored-sheet">
   <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
@@ -1187,6 +1205,12 @@ function parseCSV(text) {
       desc = desc.replace(/^Credit salary:\s*/i, "");
       desc = desc.replace(/^Credit originator:\s*/i, "");
       zkbRef = (cols[4]||"").trim();
+      // Zahlungszweck (Spalte "Payment purpose") vorne anhängen, damit er in der Liste
+      // sichtbar ist und von der Kategorisierung durchsucht wird (z.B. Kontotransfers)
+      var purpose = (cols[10]||"").replace(/\s+/g," ").trim();
+      if (purpose && desc.toLowerCase().indexOf(purpose.toLowerCase()) === -1) {
+        desc = purpose + " – " + desc;
+      }
     } else if (isZKBde) {
       date = parseDate(cols[0]);
       var deb2 = parseFloat((cols[2]||"0").replace(/['\s]/g,"").replace(",",".")) || 0;
@@ -1223,6 +1247,29 @@ function parseCSV(text) {
       skipped.push({ lineNum: i+1, preview: preview, reason: 'Betrag fehlt (Debit: "' + (cols[6]||cols[2]||"") + '", Credit: "' + (cols[7]||cols[3]||"") + '")' });
       continue;
     }
+    // ZKB Sammelbuchung: Zeile mit Datum ist nur ein Container, darunter folgen
+    // Unterbuchungen ohne Datum (Betrag in Spalte "Amount details"). Container wird
+    // ignoriert, die Unterbuchungen erhalten das Datum des Containers.
+    if (isZKBen) {
+      var subs = [], subSum = 0, j = i + 1;
+      while (j < lines.length) {
+        var sc = splitLine(lines[j], sep);
+        if (sc.length < 4 || (sc[0]||"").trim() !== "" || !(sc[1]||"").trim()) break;
+        var subAmt = parseFloat((sc[3]||"0").replace(/['\s]/g,"").replace(",",".")) || 0;
+        if (subAmt <= 0) break;
+        subs.push({ desc: sc[1].replace(/\s+/g," ").trim(), amt: subAmt });
+        subSum += subAmt;
+        j++;
+      }
+      if (subs.length > 0 && Math.abs(subSum - Math.abs(amount)) < 0.015) {
+        var sign = amount < 0 ? -1 : 1;
+        subs.forEach(function(sb) {
+          rawRows.push({ date: date.toISOString(), amount: sign * sb.amt, desc: sb.desc, zkbRef: "", sub: true });
+        });
+        i = j - 1; // Unterbuchungen überspringen
+        continue;
+      }
+    }
     rawRows.push({ date: date.toISOString(), amount: amount, desc: desc, zkbRef: zkbRef });
   }
 
@@ -1234,6 +1281,10 @@ function parseCSV(text) {
     var seen = {};
     for (var r = 0; r < rawRows.length; r++) {
       var row = rawRows[r];
+      if (row.sub) { // Unterbuchungen nie deduplizieren (können identisch sein)
+        txs.push({ date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc), bank: bank, _zkbRef: "" });
+        continue;
+      }
       var key = row.date.slice(0,10) + "|" + row.amount + "|" + row.desc.toLowerCase().replace(/\s+/g," ");
       if (seen.hasOwnProperty(key)) {
         dedupCount++;
@@ -1473,9 +1524,24 @@ function setAccount(acc) {
   if (activeTab === 1) renderPrognose();
 }
 
+// Aufgeteilte Buchungen (tx.splits = [{category, amount}], amount absolut) werden für
+// Auswertungen in virtuelle Teilbuchungen zerlegt. _orig verweist auf die echte Buchung.
+function expandSplits(list) {
+  const out = [];
+  list.forEach(function(t) {
+    if (t.splits && t.splits.length > 1) {
+      const sign = t.amount < 0 ? -1 : 1;
+      t.splits.forEach(function(sp, i) {
+        out.push(Object.assign({}, t, { category: sp.category, amount: sign * sp.amount, _orig: t, _splitIdx: i, _splitCount: t.splits.length }));
+      });
+    } else out.push(t);
+  });
+  return out;
+}
+
 function filteredTxs() {
-  if (activeAccount === "all") return allTxs.filter(t => !t.ignored);
-  return allTxs.filter(t => t.bank === activeAccount && !t.ignored);
+  if (activeAccount === "all") return expandSplits(allTxs.filter(t => !t.ignored));
+  return expandSplits(allTxs.filter(t => t.bank === activeAccount && !t.ignored));
 }
 
 // ── Sheets ──
@@ -1555,19 +1621,27 @@ function openCatPicker(txIdx) {
       </div>`;
   }
 
-  const showReset = tx.category !== "unkategorisiert";
+  const showReset = tx.category !== "unkategorisiert" || !!tx.splits;
+  if (tx.splits && tx.splits.length > 1) {
+    reasonHtml = `
+      <div style="margin:10px 16px 4px;padding:10px 12px;background:#60a5fa18;border:1px solid #60a5fa33;border-radius:10px;font-size:12px;line-height:1.6">
+        <strong style="color:var(--text)">✂️ Aufgeteilt:</strong><br>
+        ${tx.splits.map(function(sp){ const c = CATS[sp.category] || {icon:"📦",label:sp.category}; return c.icon + " " + c.label + ": <strong style='color:var(--text)'>" + fmtAmount(tx.amount < 0 ? -sp.amount : sp.amount, tx.bank) + "</strong>"; }).join("<br>")}
+      </div>`;
+  }
   document.getElementById("picker-desc-preview").innerHTML = `
     <div style="padding:10px 16px 0;font-size:12px;color:var(--muted)">
       Buchung: <span style="color:var(--text);font-weight:500">${desc}</span>
     </div>
     ${reasonHtml}
+    <div style="padding:8px 16px 0"><button onclick="openSplitSheet()" style="width:100%;padding:10px;border-radius:12px;border:1px solid #60a5fa44;background:#60a5fa11;color:#60a5fa;font-size:14px;font-weight:600;cursor:pointer">✂️ ${tx.splits ? "Aufteilung bearbeiten" : "Auf mehrere Kategorien aufteilen"}</button></div>
     ${showReset ? `<div style="padding:4px 16px 0"><button onclick="applyPickCat('unkategorisiert',null)" style="width:100%;padding:8px;border-radius:10px;border:1px dashed var(--border);background:transparent;color:var(--muted);font-size:13px;cursor:pointer">↩ Kategorie entfernen</button></div>` : ""}
     <div style="padding:8px 16px 4px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px">Kategorie wechseln</div>
   `;
 
   document.getElementById("cat-picker-list").innerHTML = Object.entries(CATS).map(([k,c])=>{
     const kw = findMatchingKeyword(desc, k);
-    const isCurrent = tx.category === k;
+    const isCurrent = !tx.splits && tx.category === k;
     const kwBadge = kw
       ? `<span style="font-size:10px;background:${c.color}22;color:${c.color};border-radius:5px;padding:2px 6px;margin-left:4px;font-weight:600">${kw}</span>`
       : "";
@@ -1606,7 +1680,7 @@ let _pendingPickCat = null;
 function pickCat(newCat) {
   if (pickerTxIndex === null) return;
   const tx = allTxs[pickerTxIndex];
-  if (newCat === tx.category) { closeAllSheets(); return; }
+  if (newCat === tx.category && !tx.splits) { closeAllSheets(); return; }
   if (newCat === "sonstiges" || newCat === "unkategorisiert") {
     applyPickCat(newCat, null);
     return;
@@ -1643,6 +1717,7 @@ function applyPickCat(newCat, kw) {
   }
   tx.category = newCat;
   tx.manual = true;
+  delete tx.splits; // Einzelkategorie überschreibt eine bestehende Aufteilung
   const changedIndices = [pickerTxIndex];
 
   // Re-categorize all other non-manual transactions that match the new keyword
@@ -1669,6 +1744,116 @@ function applyPickCat(newCat, kw) {
   const kwMsg = kw ? ` · "${kw}"` : "";
   const reMsg = reCatCount > 0 ? ` · ${reCatCount} weitere` : "";
   showToast(`${catIcon} ${catLabel}${kwMsg}${reMsg}`);
+}
+
+// ── Split (Buchung auf mehrere Kategorien aufteilen) ──
+let splitTxIndex = null;
+let splitRows = []; // [{cat, amt}] amt als String (Eingabe)
+
+function r2(n) { return Math.round(n * 100) / 100; }
+
+function openSplitSheet() {
+  if (pickerTxIndex === null) return;
+  splitTxIndex = pickerTxIndex;
+  const tx = allTxs[splitTxIndex];
+  const total = r2(Math.abs(tx.amount));
+  if (tx.splits && tx.splits.length > 1) {
+    splitRows = tx.splits.map(sp => ({ cat: sp.category, amt: String(sp.amount) }));
+  } else {
+    const first = tx.category && tx.category !== "unkategorisiert" ? tx.category : "";
+    splitRows = [{ cat: first, amt: String(total) }, { cat: "", amt: "0" }];
+  }
+  document.getElementById("split-desc").textContent = tx.description || "";
+  document.getElementById("split-total").textContent = "Gesamtbetrag: " + fmtAmount(tx.amount, tx.bank);
+  document.getElementById("split-remove-btn").style.display = tx.splits ? "block" : "none";
+  renderSplitRows();
+  // cat-picker ausblenden, Backdrop bleibt
+  document.getElementById("cat-picker").classList.remove("open");
+  openSheet("split-sheet");
+}
+
+function renderSplitRows() {
+  const opts = function(sel) {
+    return '<option value="">Kategorie wählen…</option>' + Object.entries(CATS)
+      .filter(([k]) => k !== "unkategorisiert")
+      .map(([k, c]) => '<option value="' + k + '"' + (k === sel ? " selected" : "") + '>' + c.icon + " " + c.label + '</option>').join("");
+  };
+  const css = "background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px;font-size:14px;";
+  document.getElementById("split-rows").innerHTML = splitRows.map(function(r, i) {
+    return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">'
+      + '<select onchange="splitSetCat(' + i + ',this.value)" style="flex:1;min-width:0;' + css + '">' + opts(r.cat) + '</select>'
+      + '<input id="split-amt-' + i + '" type="number" inputmode="decimal" step="0.05" min="0" value="' + r.amt + '" oninput="splitSetAmt(' + i + ',this.value)" style="width:96px;text-align:right;' + css + '">'
+      + (splitRows.length > 2 ? '<button onclick="splitDelRow(' + i + ')" style="background:none;border:none;color:var(--muted);font-size:20px;cursor:pointer;padding:0 2px">×</button>' : '')
+      + '</div>';
+  }).join("");
+  updateSplitStatus();
+}
+
+function splitSetCat(i, v) { splitRows[i].cat = v; updateSplitStatus(); }
+
+function splitSetAmt(i, v) {
+  splitRows[i].amt = v;
+  // Bei genau 2 Zeilen: andere Zeile automatisch auf den Rest setzen
+  if (splitRows.length === 2) {
+    const total = r2(Math.abs(allTxs[splitTxIndex].amount));
+    const other = 1 - i;
+    const rest = Math.max(0, r2(total - (parseFloat(v) || 0)));
+    splitRows[other].amt = String(rest);
+    const el = document.getElementById("split-amt-" + other);
+    if (el) el.value = rest;
+  }
+  updateSplitStatus();
+}
+
+function splitAddRow() { splitRows.push({ cat: "", amt: "0" }); renderSplitRows(); }
+function splitDelRow(i) { splitRows.splice(i, 1); renderSplitRows(); }
+
+function splitState() {
+  const tx = allTxs[splitTxIndex];
+  const total = r2(Math.abs(tx.amount));
+  const sum = r2(splitRows.reduce((s, r) => s + (parseFloat(r.amt) || 0), 0));
+  const rest = r2(total - sum);
+  const cats = splitRows.map(r => r.cat);
+  let error = "";
+  if (cats.some(c => !c)) error = "Bitte für jede Zeile eine Kategorie wählen";
+  else if (new Set(cats).size !== cats.length) error = "Jede Kategorie nur einmal verwenden";
+  else if (splitRows.some(r => !((parseFloat(r.amt) || 0) > 0))) error = "Jeder Betrag muss grösser als 0 sein";
+  else if (Math.abs(rest) > 0.004) error = rest > 0 ? "Noch " + rest.toFixed(2) + " nicht verteilt" : "Um " + Math.abs(rest).toFixed(2) + " zu viel verteilt";
+  return { total, sum, rest, error };
+}
+
+function updateSplitStatus() {
+  const st = splitState();
+  const el = document.getElementById("split-status");
+  el.textContent = st.error ? "⚠️ " + st.error : "✅ Vollständig verteilt (" + st.sum.toFixed(2) + " von " + st.total.toFixed(2) + ")";
+  el.style.color = st.error ? "#fbbf24" : "var(--green)";
+  const btn = document.getElementById("split-save-btn");
+  btn.disabled = !!st.error;
+  btn.style.opacity = st.error ? "0.4" : "1";
+}
+
+function saveSplit() {
+  if (splitTxIndex === null) return;
+  const st = splitState();
+  if (st.error) { showToast("⚠️ " + st.error); return; }
+  const tx = allTxs[splitTxIndex];
+  tx.splits = splitRows.map(r => ({ category: r.cat, amount: r2(parseFloat(r.amt)) }));
+  // Hauptkategorie (für Kompatibilität): grösster Anteil
+  tx.category = tx.splits.slice().sort((a, b) => b.amount - a.amount)[0].category;
+  tx.manual = true;
+  fsLog('Split: „' + (tx.description || '').slice(0, 30) + '" → ' + tx.splits.map(s => s.category + ' ' + s.amount).join(', '), 'info');
+  saveTxs([splitTxIndex]);
+  closeAllSheets(); render();
+  showToast("✂️ Aufteilung gespeichert");
+}
+
+function removeSplit() {
+  if (splitTxIndex === null) return;
+  const tx = allTxs[splitTxIndex];
+  delete tx.splits;
+  saveTxs([splitTxIndex]);
+  closeAllSheets(); render();
+  showToast("Aufteilung entfernt");
 }
 
 // ── Settings ──
@@ -1712,7 +1897,7 @@ function renderSettings() {
     </div>`;
   const catBlocks = Object.entries(CATS).map(([k,c])=>{
     const kwCount = (c.kw||[]).length;
-    const txCount = allTxs.filter(t => t.category === k).length;
+    const txCount = expandSplits(allTxs).filter(t => t.category === k).length;
     return `
     <div onclick="openCatDetail('${k}')" style="display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--border);cursor:pointer;active:background:var(--surface2)">
       <div style="width:40px;height:40px;border-radius:12px;background:${c.color}22;color:${c.color};display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0">${c.icon}</div>
@@ -1807,8 +1992,8 @@ function openCatDetail(catKey) {
   if (!c) return;
   const builtInKws = c.kw || [];
   const myKws = (CATS[catKey] && CATS[catKey].kw) ? CATS[catKey].kw : [];
-  const txCount = allTxs.filter(t => t.category === catKey).length;
-  const totalAmt = allTxs.filter(t => t.category === catKey && t.amount < 0)
+  const txCount = expandSplits(allTxs).filter(t => t.category === catKey).length;
+  const totalAmt = expandSplits(allTxs).filter(t => t.category === catKey && t.amount < 0)
     .reduce((s,t) => s + Math.abs(t.amount), 0);
 
   const activeBuiltIn = builtInKws.filter(w => !removed.includes(w));
@@ -2092,7 +2277,10 @@ function deleteUserCat(key) {
   showConfirm(`Kategorie „${CATS[key]?.label}" löschen? Buchungen werden zu Sonstiges verschoben.`, function() { _deleteUserCatConfirmed(key); });
 }
 function _deleteUserCatConfirmed(key) {
-  allTxs.forEach(t => { if (t.category === key) t.category = "sonstiges"; });
+  allTxs.forEach(t => {
+    if (t.category === key) t.category = "sonstiges";
+    if (t.splits) t.splits.forEach(sp => { if (sp.category === key) sp.category = "sonstiges"; });
+  });
   saveTxs();
   delete CATS[key];
   db.collection("shared").doc("data").collection("cats").doc(key).delete()
@@ -2219,12 +2407,13 @@ function render() {
 
   function renderTxRow(t) {
     const c=CATS[t.category]||CATS.sonstiges, d=new Date(t.date);
-    const idx = allTxs.indexOf(t);
+    const idx = allTxs.indexOf(t._orig || t);
+    const splitInfo = t._orig ? ` · ✂️ Teil ${t._splitIdx+1}/${t._splitCount} von ${fmtAmount(t._orig.amount, t.bank)}` : "";
     return `<div class="tx-row${t.ignored?" ignored-row":""}" onclick="openCatPicker(${idx})" style="${t.ignored?"opacity:0.4;":""}">
       <div class="tx-ico" style="background:${c.color}22;color:${c.color}">${t.ignored?"🚫":c.icon}</div>
       <div class="tx-info">
         <div class="tx-desc">${(t.description||"").slice(0,44)}${(t.description||"").length>44?"…":""}</div>
-        <div class="tx-meta">${d.getDate()}.${d.getMonth()+1}.${d.getFullYear()} · ${t.ignored?"Ignoriert":c.label}${t.bank==="spk"?" · EUR":t.bank==="zkb"?" · CHF":""}</div>
+        <div class="tx-meta">${d.getDate()}.${d.getMonth()+1}.${d.getFullYear()} · ${t.ignored?"Ignoriert":c.label}${t.bank==="spk"?" · EUR":t.bank==="zkb"?" · CHF":""}${splitInfo}</div>
       </div>
       <div class="tx-amt ${t.amount<0?"neg":"pos"}">${fmtAmount(t.amount, t.bank)}</div>
     </div>`;
@@ -2656,6 +2845,7 @@ addSwipeToClose("settings-sheet", closeAllSheets);
 addSwipeToClose("new-cat-sheet", closeNewCat);
 addSwipeToClose("cat-detail-sheet", closeAllSheets);
 addSwipeToClose("ignored-sheet", closeAllSheets);
+addSwipeToClose("split-sheet", closeAllSheets);
 
 // ── Prognose ──
 // catStates: key → "include" | "exclude" | undefined
