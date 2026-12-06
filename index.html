@@ -1460,6 +1460,7 @@ let activeMonth = null;
 let activeCat = null;
 let activeFixed = null; // null | "fix" | "var" (Filter der Buchungsliste)
 let activeView = null; // null | "exp" | "inc"
+let _newCatFromPicker = null; // Index der Buchung, wenn die neue Kategorie direkt aus dem Kategorie-Dialog erstellt wird
 let pickerTxIndex = null;
 
 // ── Account filter ──
@@ -1507,6 +1508,7 @@ function closeAllSheets() {
   document.querySelectorAll(".bottom-sheet").forEach(s=>s.classList.remove("open"));
   pickerTxIndex = null;
   _pendingPickCat = null;
+  _newCatFromPicker = null;
 }
 
 // ── Confirm Popup ──
@@ -1586,7 +1588,7 @@ function openCatPicker(txIdx) {
       Buchung: <span style="color:var(--text);font-weight:500">${esc(desc)}</span>
     </div>
     ${reasonHtml}
-    <div style="padding:8px 16px 0"><button onclick="openSplitSheet()" style="width:100%;padding:10px;border-radius:12px;border:1px solid #60a5fa44;background:#60a5fa11;color:#60a5fa;font-size:14px;font-weight:600;cursor:pointer">✂️ ${tx.splits ? "Aufteilung bearbeiten" : "Auf mehrere Kategorien aufteilen"}</button></div>
+    <div style="padding:8px 16px 0"><button onclick="openNewCatFromPicker()" style="width:100%;padding:10px;border-radius:12px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-size:14px;font-weight:600;cursor:pointer;margin-bottom:8px">＋ Neue Kategorie erstellen</button><button onclick="openSplitSheet()" style="width:100%;padding:10px;border-radius:12px;border:1px solid #60a5fa44;background:#60a5fa11;color:#60a5fa;font-size:14px;font-weight:600;cursor:pointer">✂️ ${tx.splits ? "Aufteilung bearbeiten" : "Auf mehrere Kategorien aufteilen"}</button></div>
     ${showReset ? `<div style="padding:4px 16px 0"><button onclick="applyPickCat('unkategorisiert',null)" style="width:100%;padding:8px;border-radius:10px;border:1px dashed var(--border);background:transparent;color:var(--muted);font-size:13px;cursor:pointer">↩ Kategorie entfernen</button></div>` : ""}
     <div style="padding:8px 16px 4px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px">Kategorie wechseln</div>
   `;
@@ -2119,6 +2121,7 @@ let _editCatKey = null; // null = new, string = editing existing
 
 function openNewCat() {
   _editCatKey = null;
+  _newCatFromPicker = null;
   document.getElementById("new-cat-sheet-title").textContent = "Neue Kategorie";
   document.getElementById("new-cat-save-btn").textContent = "Kategorie erstellen";
   document.getElementById("new-cat-emoji-input").value = "";
@@ -2132,7 +2135,15 @@ function openNewCat() {
   document.getElementById("new-cat-sheet").classList.add("open");
 }
 
+function openNewCatFromPicker() {
+  if (pickerTxIndex === null) return;
+  const idx = pickerTxIndex;
+  openNewCat();
+  _newCatFromPicker = idx; // nach dem Erstellen wird die Buchung direkt zugeordnet
+}
+
 function openEditCat() {
+  _newCatFromPicker = null;
   const key = document.getElementById("cat-detail-edit-btn").dataset.catKey;
   if (!key) return;
   const c = CATS[key];
@@ -2152,6 +2163,7 @@ function openEditCat() {
 }
 
 function closeNewCat() {
+  if (_newCatFromPicker !== null) { closeAllSheets(); return; }
   closeAllSheets();
   setTimeout(()=>{ renderSettings(); openSheet("settings-sheet"); }, 300);
 }
@@ -2218,6 +2230,15 @@ function saveNewCat() {
   const key = "custom_" + name.toLowerCase().replace(/\s+/g,"_").replace(/[^a-z0-9_]/g,"") + "_" + Date.now();
   CATS[key] = { label: name, icon: emoji, color: selectedColor, kw: [], fixed: document.getElementById("new-cat-fixed-input").checked };
   fsSaveCats(key).catch(function(e){ showToast("⚠️ Kategorie nicht gespeichert"); });
+  if (_newCatFromPicker !== null) {
+    // Aus dem Kategorie-Dialog heraus erstellt: Buchung direkt dieser Kategorie zuordnen
+    pickerTxIndex = _newCatFromPicker;
+    _newCatFromPicker = null;
+    document.getElementById("new-cat-sheet").classList.remove("open");
+    showToast(`✅ „${name}" erstellt`);
+    pickCat(key); // zeigt das Keyword-Popup und ordnet danach zu
+    return;
+  }
   closeAllSheets(); render(); renderSettings();
   showToast(`✅ „${name}" erstellt`);
 }
