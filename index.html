@@ -418,6 +418,7 @@
     <span class="sheet-title">Menü</span>
   </div>
   <div id="burger-sheet-content">
+    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-06 · Farben v2</div>
     <div class="burger-row" onclick="closeBurgerThen(triggerUpload)">
       <span class="burger-row-icon">📂</span>
       <span>CSV importieren</span>
@@ -441,6 +442,10 @@
     <div class="burger-row" onclick="closeBurgerThen(removeDuplicates)">
       <span class="burger-row-icon">🧹</span>
       <span>Duplikate bereinigen</span>
+    </div>
+    <div class="burger-row" onclick="closeBurgerThen(fixDuplicateColors)">
+      <span class="burger-row-icon">🎨</span>
+      <span>Doppelte Farben korrigieren</span>
     </div>
     <div class="burger-row" onclick="closeBurgerThen(deleteCloudTxs)">
       <span class="burger-row-icon">🧽</span>
@@ -2314,9 +2319,50 @@ function usedCatColors(excludeKey) {
     .filter(c => /^#[0-9a-f]{6}$/.test(c));
 }
 function isColorUsed(c, used) { return used.some(u => colorDistance(c.toLowerCase(), u) < 25); }
-function firstFreeColor(excludeKey) {
+function hslToHex(h, sat, l) {
+  sat /= 100; l /= 100;
+  const k = n => (n + h / 30) % 12, a = sat * Math.min(l, 1 - l);
+  const f = n => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)))));
+  return "#" + [f(0), f(8), f(4)].map(v => v.toString(16).padStart(2, "0")).join("");
+}
+// Erzeugt eine Farbe, die sich von allen benutzten deutlich unterscheidet (wenn die Palette erschöpft ist)
+function generatedColor(used) {
+  for (let i = 1; i < 400; i++) {
+    const c = hslToHex((i * 137.508) % 360, 65 + (i % 3) * 8, 58 + (i % 2) * 6);
+    if (!used.some(u => colorDistance(c, u) < 40)) return c;
+  }
+  return hslToHex(Math.floor(Math.random() * 360), 70, 60);
+}
+function paletteFreeColor(excludeKey) {
   const used = usedCatColors(excludeKey);
   return PALETTE.find(c => !isColorUsed(c, used)) || null;
+}
+// Immer eine freie Farbe: erst aus der Palette, sonst automatisch erzeugt
+function firstFreeColor(excludeKey) {
+  return paletteFreeColor(excludeKey) || generatedColor(usedCatColors(excludeKey));
+}
+
+// Kategorien mit gleicher (oder fast gleicher) Farbe bekommen je eine eigene Farbe
+function fixDuplicateColors() {
+  showConfirm("Kategorien mit gleicher Farbe bekommen automatisch unterschiedliche Farben. Die jeweils erste behält ihre Farbe. Fortfahren?", function() {
+    const used = [];
+    let changed = 0;
+    // System-Kategorien zuerst, damit ihre Farbe reserviert bleibt
+    const entries = Object.entries(CATS).sort((a, b) => (a[0] === "sonstiges" || a[0] === "unkategorisiert" ? 0 : 1) - (b[0] === "sonstiges" || b[0] === "unkategorisiert" ? 0 : 1));
+    entries.forEach(function([k, c]) {
+      const cur = (c.color || "").toLowerCase();
+      const valid = /^#[0-9a-f]{6}$/.test(cur);
+      if (!valid || isColorUsed(cur, used)) {
+        c.color = PALETTE.find(p => !isColorUsed(p, used)) || generatedColor(used);
+        changed++;
+      }
+      used.push((c.color || "").toLowerCase());
+    });
+    if (changed === 0) { showToast("✅ Keine doppelten Farben gefunden"); return; }
+    fsSaveCats().catch(function(){ showToast("⚠️ Farben nicht gespeichert"); });
+    render(); renderSettings();
+    showToast("🎨 " + changed + " Farbe" + (changed !== 1 ? "n" : "") + " geändert");
+  });
 }
 
 function renderSwatches(excludeKey) {
@@ -2341,12 +2387,12 @@ function renderSwatches(excludeKey) {
 
 function refreshColorPicker() {
   document.getElementById("color-swatches").innerHTML = renderSwatches(_editCatKey);
-  const allUsed = firstFreeColor(_editCatKey) === null;
+  const allUsed = paletteFreeColor(_editCatKey) === null;
   const chosen = selectedColor
     ? `<span style="display:inline-block;width:16px;height:16px;border-radius:50%;background:${selectedColor};border:2px solid #fff"></span><span style="color:var(--text)">Gewählt: ${esc(selectedColor)}</span>`
     : `<span>Keine Farbe gewählt</span>`;
   document.getElementById("color-status").innerHTML = chosen
-    + (allUsed ? `<span style="width:100%;color:#fbbf24">Alle Palettenfarben sind vergeben – tippe auf ＋, um eine eigene Farbe zu definieren.</span>` : "");
+    + (allUsed ? `<span style="width:100%;color:#fbbf24">Alle Palettenfarben sind vergeben – es wurde automatisch eine freie Farbe gewählt. Mit ＋ kannst du eine eigene definieren.</span>` : "");
 }
 
 function selectColor(c) { selectedColor = c; refreshColorPicker(); }
