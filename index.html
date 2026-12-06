@@ -424,11 +424,15 @@
     </div>
     <div class="burger-row" onclick="closeBurgerThen(forceFullSync)">
       <span class="burger-row-icon">☁️</span>
-      <span>Alles zu Firestore hochladen</span>
+      <span>Kategorien zu Firestore hochladen</span>
     </div>
     <div class="burger-row" onclick="closeBurgerThen(removeDuplicates)">
       <span class="burger-row-icon">🧹</span>
       <span>Duplikate bereinigen</span>
+    </div>
+    <div class="burger-row" onclick="closeBurgerThen(deleteCloudTxs)">
+      <span class="burger-row-icon">🧽</span>
+      <span>Alte Buchungen aus Cloud löschen</span>
     </div>
     <div class="burger-row danger" onclick="closeBurgerThen(clearData)">
       <span class="burger-row-icon">🗑</span>
@@ -722,17 +726,7 @@ db.enablePersistence({ synchronizeTabs: false }).catch(function(e) {
 let currentUser = null;
 let _localLastModified = parseInt(localStorage.getItem('finanzcheck_lastmod') || '0', 10);
 
-async function fsUpdateLastModified() {
-  const ts = Date.now();
-  _localLastModified = ts;
-  localStorage.setItem('finanzcheck_lastmod', String(ts));
-  try {
-    await db.collection("shared").doc("meta").set({ lastModified: ts }, { merge: true });
-    fsLog('meta: lastModified aktualisiert', 'info');
-  } catch(e) {
-    fsLog('meta: FEHLER beim Update ' + (e.code || e.message), 'err');
-  }
-}
+async function fsUpdateLastModified() { /* nicht mehr benötigt: Buchungen werden nicht mehr synchronisiert */ }
 
 // ── Auth UI ────────────────────────────────────────────────────────
 function showLogin() {
@@ -879,27 +873,6 @@ async function fsSaveCats(changedKey) {
 async function fsLoadAll() {
   fsLog('fsLoadAll: starte', 'info');
 
-  // ── Check lastModified: 1 Read to decide if full load needed ──
-  let needFullLoad = true;
-  try {
-    const metaSnap = await db.collection("shared").doc("meta").get();
-    if (metaSnap.exists) {
-      const serverTs = metaSnap.data().lastModified || 0;
-      if (serverTs <= _localLastModified && _localLastModified > 0) {
-        fsLog('fsLoadAll: kein Update seit letztem Login → localStorage', 'ok');
-        needFullLoad = false;
-      } else {
-        fsLog('fsLoadAll: Änderungen gefunden (server: ' + serverTs + ' lokal: ' + _localLastModified + ')', 'info');
-        _localLastModified = serverTs;
-        localStorage.setItem('finanzcheck_lastmod', String(serverTs));
-      }
-    } else {
-      fsLog('fsLoadAll: kein meta-Doc → erster Start', 'info');
-    }
-  } catch(e) {
-    fsLog('fsLoadAll: meta-Check Fehler ' + (e.code || e.message) + ' → lade trotzdem', 'err');
-  }
-
   // ── Load cats always (small, needed for categorization) ──
   fsLog('fsLoadAll: lade cats', 'info');
   const catsSnap = await db.collection("shared").doc("data").collection("cats").get();
@@ -916,29 +889,9 @@ async function fsLoadAll() {
     fsLog('fsLoadAll: ' + catsSnap.docs.length + ' Kategorien geladen', 'ok');
   }
 
-  // ── Load txs only if changed ──
-  if (needFullLoad) {
-    fsLog('fsLoadAll: lade Transaktionen', 'info');
-    const txSnap = await db.collection("shared").doc("data").collection("txs").get();
-    const loaded = txSnap.docs.map(d => d.data());
-    if (loaded.length > 0) {
-      const localTxs = loadTxs();
-      loaded.forEach(function(t) {
-        const match = localTxs.find(function(l) {
-          return l.date === t.date && l.amount === t.amount && l.description === t.description;
-        });
-        if (match && match.ignored) t.ignored = true;
-      });
-      allTxs = loaded;
-      try { localStorage.setItem("finanzcheck_txs", JSON.stringify(allTxs)); } catch(e) {}
-      fsLog('fsLoadAll: ' + allTxs.length + ' Transaktionen geladen', 'ok');
-    } else {
-      fsLog('fsLoadAll: keine Transaktionen in Firestore', 'info');
-    }
-  } else {
-    allTxs = loadTxs();
-    fsLog('fsLoadAll: ' + allTxs.length + ' Transaktionen aus localStorage', 'ok');
-  }
+  // ── Buchungen bleiben lokal (nur Kategorien + Keywords liegen in Firestore) ──
+  allTxs = loadTxs();
+  fsLog('fsLoadAll: ' + allTxs.length + ' Buchungen lokal (nicht in Firestore)', 'ok');
 
   const settSnap = await db.collection("shared").doc("data").collection("settings").doc("config").get();
   if (settSnap.exists) {
@@ -968,59 +921,6 @@ async function fsLoadAll() {
   fsLog('fsLoadAll: fertig', 'ok');
 }
 
-async function fsSaveTxs(changedIndices) {
-  if (!currentUser) { fsLog('fsSaveTxs: kein User', 'err'); return; }
-  const col = db.collection("shared").doc("data").collection("txs");
-
-  // If specific indices given: only update those docs (fast path, chunked)
-  if (changedIndices && changedIndices.length > 0) {
-    const total = changedIndices.length;
-    fsLog('fsSaveTxs: update ' + total + ' Transaktionen', 'info');
-    try {
-      const CHUNK = 400;
-      let saved = 0;
-      for (let c = 0; c < changedIndices.length; c += CHUNK) {
-        const chunk = changedIndices.slice(c, c + CHUNK);
-        const b = db.batch();
-        chunk.forEach(function(i) { b.set(col.doc(String(i)), allTxs[i]); });
-        await b.commit();
-        saved += chunk.length;
-        fsLog('fsSaveTxs: ' + saved + '/' + total + ' gespeichert', saved < total ? 'info' : 'ok');
-      }
-      await fsUpdateLastModified();
-    } catch(e) {
-      fsLog('fsSaveTxs: FEHLER ' + (e.code || e.message), 'err');
-      throw e;
-    }
-    return;
-  }
-
-  // Full rewrite fallback (e.g. CSV import)
-  fsLog('fsSaveTxs: Vollschreiben (' + allTxs.length + ' Transaktionen)', 'info');
-  try {
-    const existing = await col.get();
-    // Delete+write in chunks of 400 to stay under Firestore batch limit
-    const CHUNK = 400;
-    const delDocs = existing.docs;
-    for (let i = 0; i < delDocs.length; i += CHUNK) {
-      const b = db.batch();
-      delDocs.slice(i, i + CHUNK).forEach(function(d) { b.delete(d.ref); });
-      await b.commit();
-    }
-    for (let i = 0; i < allTxs.length; i += CHUNK) {
-      const b = db.batch();
-      allTxs.slice(i, i + CHUNK).forEach(function(t, j) { b.set(col.doc(String(i + j)), t); });
-      await b.commit();
-      fsLog('fsSaveTxs: chunk ' + Math.floor(i/CHUNK)+1 + ' OK', 'info');
-    }
-    fsLog('fsSaveTxs: Vollschreiben OK', 'ok');
-    await fsUpdateLastModified();
-  } catch(e) {
-    fsLog('fsSaveTxs: FEHLER ' + (e.code || e.message), 'err');
-    throw e;
-  }
-}
-
 async function fsSaveSettings() {
   if (!currentUser) {
     await new Promise(function(resolve) {
@@ -1044,8 +944,6 @@ async function forceFullSync() {
     fsLog('forceFullSync: starte', 'info');
     await fsSaveCats();
     fsLog('forceFullSync: Kategorien OK', 'ok');
-    await fsSaveTxs();
-    fsLog('forceFullSync: Transaktionen OK', 'ok');
     await fsSaveSettings();
     fsLog('forceFullSync: Einstellungen OK', 'ok');
     await fsUpdateLastModified();
@@ -1508,14 +1406,14 @@ function showToast(msg) {
 
 // ── State ──
 function saveTxs(changedIndices) {
-  try { localStorage.setItem("finanzcheck_txs", JSON.stringify(allTxs)); } catch(e) {}
-  fsSaveTxs(changedIndices).then(function() {
+  // Buchungen werden nur lokal auf dem Gerät gespeichert (nicht in Firestore)
+  try {
+    localStorage.setItem("finanzcheck_txs", JSON.stringify(allTxs));
     const n = changedIndices ? changedIndices.length : allTxs.length;
     showToast('✅ ' + n + ' Buchung' + (n !== 1 ? 'en' : '') + ' gespeichert');
-  }).catch(function(e) {
-    fsLog('saveTxs catch: ' + (e.code || e.message), 'err');
-    showToast('❌ Nicht gespeichert: ' + (e.code || e.message || 'Unbekannter Fehler'));
-  });
+  } catch(e) {
+    showToast('❌ Lokal nicht gespeichert: ' + (e.name || e.message));
+  }
 }
 function loadTxs() { try { return JSON.parse(localStorage.getItem("finanzcheck_txs") || "[]"); } catch { return []; } }
 
@@ -2700,14 +2598,38 @@ function removeDuplicates() {
   showToast("🧹 " + parts.join(", "));
 }
 
+function deleteCloudTxs() {
+  if (!currentUser) { showToast("⚠️ Nicht eingeloggt"); return; }
+  const local = allTxs.length;
+  const msg = local > 0
+    ? "Alle Buchungen in Firestore löschen? Auf diesem Gerät bleiben " + local + " Buchungen erhalten. Kategorien und Keywords bleiben unberührt."
+    : "ACHTUNG: Auf diesem Gerät sind keine Buchungen gespeichert. Wenn du die Cloud-Buchungen löschst, sind sie unwiderruflich weg. Trotzdem löschen?";
+  showConfirm(msg, async function() {
+    showLoading("🧽 Lösche Cloud-Buchungen…");
+    try {
+      const col = db.collection("shared").doc("data").collection("txs");
+      const snap = await col.get();
+      for (let i = 0; i < snap.docs.length; i += 400) {
+        const b = db.batch();
+        snap.docs.slice(i, i + 400).forEach(function(d) { b.delete(d.ref); });
+        await b.commit();
+      }
+      fsLog('deleteCloudTxs: ' + snap.docs.length + ' Dokumente gelöscht', 'ok');
+      showToast("🧽 " + snap.docs.length + " Cloud-Buchungen gelöscht");
+    } catch(e) {
+      fsLog('deleteCloudTxs FEHLER: ' + (e.code || e.message), 'err');
+      showToast("❌ Fehler: " + (e.code || e.message));
+    } finally { hideLoading(); }
+  });
+}
+
 function clearData(){
-  showConfirm("Alle Daten löschen? Das entfernt alle Buchungen, alle Kategorien mit ihren Keywords (inkl. Aufteilungen). Es bleiben nur „Sonstiges“ und „Nicht kategorisiert“. Nicht rückgängig zu machen.", async function() {
+  showConfirm("Alle Daten löschen? Das entfernt alle Buchungen auf diesem Gerät, alle Kategorien mit ihren Keywords (inkl. Aufteilungen). Es bleiben nur „Sonstiges“ und „Nicht kategorisiert“. Nicht rückgängig zu machen.", async function() {
     showLoading("🗑 Lösche alles…");
     try {
       // 1. Buchungen
       allTxs = []; activeMonth = null; activeCat = null; activeView = null; activeAccount = "all"; catStates = {};
       try { localStorage.setItem("finanzcheck_txs", "[]"); } catch(e) {}
-      await fsSaveTxs(); // Vollschreiben mit leerer Liste = alle Dokumente löschen
 
       // 2. Kategorien + Keywords auf Standard zurücksetzen (lokal)
       Object.keys(CATS).forEach(function(k) { delete CATS[k]; });
