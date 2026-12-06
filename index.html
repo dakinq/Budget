@@ -521,6 +521,13 @@
       <div style="font-size:12px;color:var(--muted);margin-bottom:8px">FARBE</div>
       <div class="color-swatches" id="color-swatches"></div>
     </div>
+    <label style="display:flex;align-items:center;gap:12px;cursor:pointer;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px 14px">
+      <input type="checkbox" id="new-cat-fixed-input" style="width:22px;height:22px;accent-color:var(--accent);flex-shrink:0">
+      <span>
+        <span style="display:block;font-size:14px;font-weight:600">🔒 Fixkosten</span>
+        <span style="display:block;font-size:12px;color:var(--muted);margin-top:2px">Regelmässig und kaum beeinflussbar (Miete, Versicherung, Abos …)</span>
+      </span>
+    </label>
     <button id="new-cat-save-btn" onclick="saveNewCat()" style="width:100%;background:var(--accent);color:#0f172a;border:none;border-radius:12px;padding:12px;font-size:15px;font-weight:700;cursor:pointer">Kategorie erstellen</button>
   </div>
 </div>
@@ -625,6 +632,8 @@
         <div class="card"><div class="card-label">Bilanz</div><div class="card-val blue" id="c-bal">—</div></div>
         <div class="card"><div class="card-label">Buchungen</div><div class="card-val gray" id="c-cnt">—</div></div>
       </div>
+
+      <div class="sec" id="fixed-sec"></div>
 
       <div class="sec">
         <div class="sec-title">Nach Kategorie</div>
@@ -848,17 +857,13 @@ async function fsSaveCats(changedKey) {
       // Single cat update
       fsLog('fsSaveCats: update "' + changedKey + '"', 'info');
       const cat = CATS[changedKey];
-      await col.doc(changedKey).set({ label: cat.label, icon: cat.icon, color: cat.color, kw: cat.kw || [] });
-    } else if (changedKey === null) {
-      // Delete a cat
-      fsLog('fsSaveCats: delete "' + changedKey + '"', 'info');
-      await col.doc(changedKey).delete();
+      await col.doc(changedKey).set({ label: cat.label, icon: cat.icon, color: cat.color, kw: cat.kw || [], fixed: !!cat.fixed });
     } else {
       // Full write (first run / migration)
       fsLog('fsSaveCats: Vollschreiben (' + Object.keys(CATS).length + ' Kategorien)', 'info');
       const batch = db.batch();
       Object.entries(CATS).forEach(function([key, cat]) {
-        batch.set(col.doc(key), { label: cat.label, icon: cat.icon, color: cat.color, kw: cat.kw || [] });
+        batch.set(col.doc(key), { label: cat.label, icon: cat.icon, color: cat.color, kw: cat.kw || [], fixed: !!cat.fixed });
       });
       await batch.commit();
     }
@@ -884,7 +889,7 @@ async function fsLoadAll() {
     Object.keys(CATS).forEach(function(k) { delete CATS[k]; });
     catsSnap.docs.forEach(function(d) {
       const data = d.data();
-      CATS[d.id] = { label: data.label, icon: data.icon, color: data.color, kw: data.kw || [] };
+      CATS[d.id] = { label: data.label, icon: data.icon, color: data.color, kw: data.kw || [], fixed: !!data.fixed };
     });
     fsLog('fsLoadAll: ' + catsSnap.docs.length + ' Kategorien geladen', 'ok');
   }
@@ -975,7 +980,7 @@ auth.onAuthStateChanged(async function(user) {
     var logoutRow = document.getElementById("burger-logout-row");
     if (logoutRow) logoutRow.style.display = "flex";
     hideLogin();
-    try { await fsLoadAll(); } catch(e) { console.warn("Firestore load error:", e); showToast("⚠️ Cloud-Daten konnten nicht geladen werden"); }
+    try { await fsLoadAll(); migrateTxs(); } catch(e) { console.warn("Firestore load error:", e); showToast("⚠️ Cloud-Daten konnten nicht geladen werden"); }
     render();
   } else {
     currentUser = null;
@@ -1036,9 +1041,9 @@ function extractKeyword(desc) {
 function parseDate(s) {
   if (!s) return null;
   let m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})$/);
-  if (m) { let y=+m[3]; if(y<100)y+=2000; return new Date(y,+m[2]-1,+m[1]); }
+  if (m) { let y=+m[3]; if(y<100)y+=2000; return new Date(y,+m[2]-1,+m[1],12); }
   m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (m) return new Date(+m[1],+m[2]-1,+m[3]);
+  if (m) return new Date(+m[1],+m[2]-1,+m[3],12);
   return null;
 }
 
@@ -1218,7 +1223,7 @@ function parseCSV(text) {
     for (var r = 0; r < rawRows.length; r++) {
       var row = rawRows[r];
       if (row.sub) { // Unterbuchungen nie deduplizieren (können identisch sein)
-        txs.push({ date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc), bank: bank, _zkbRef: "" });
+        txs.push({ date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc), bank: bank, _zkbRef: "", sub: true });
         continue;
       }
       var key = row.date.slice(0,10) + "|" + row.amount + "|" + row.desc.toLowerCase().replace(/\s+/g," ");
@@ -1234,12 +1239,14 @@ function parseCSV(text) {
       }
     }
     // Strip internal dedup field — always include ignored: false explicitly
-    txs = txs.map(function(t) { return { date: t.date, amount: t.amount, description: t.description, category: t.category, bank: t.bank, ignored: false }; });
+    txs = txs.map(function(t) { var o = { date: t.date, amount: t.amount, description: t.description, category: t.category, bank: t.bank, ignored: false }; if (t.sub) o.sub = true; return o; });
     return { txs: txs, skipped: skipped, dedupCount: dedupCount };
   }
 
   txs = rawRows.map(function(row) {
-    return { date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc), bank: bank, ignored: false };
+    var o = { date: row.date, amount: row.amount, description: row.desc, category: categorize(row.desc), bank: bank, ignored: false };
+    if (row.sub) o.sub = true;
+    return o;
   });
   return { txs: txs, skipped: skipped, dedupCount: 0 };
 }
@@ -1393,6 +1400,15 @@ function drawStackedBar(canvas, labels, catData, totals) {
   });
 }
 
+// HTML-Escaping für alles, was aus CSV / Benutzereingaben in innerHTML landet
+function esc(v) {
+  return String(v == null ? "" : v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+}
+// für Werte innerhalb von onclick="fn('…')"
+function escJs(v) { return esc(String(v).replace(/\\/g,"\\\\").replace(/'/g,"\\'")); }
+// Lokaler Kalendertag einer gespeicherten Buchung (zeitzonenunabhängiger Vergleich)
+function dayKey(iso) { const d = new Date(iso); return d.getFullYear() + "-" + (d.getMonth()+1) + "-" + d.getDate(); }
+
 const MN=["Jan","Feb","Mär","Apr","Mai","Jun","Jul","Aug","Sep","Okt","Nov","Dez"];
 function mk(d){const dt=new Date(d);return dt.getFullYear()+"-"+String(dt.getMonth()+1).padStart(2,"0");}
 function ml(k){const[y,m]=k.split("-");return MN[+m-1]+" "+y;}
@@ -1420,7 +1436,7 @@ function loadTxs() { try { return JSON.parse(localStorage.getItem("finanzcheck_t
 let allTxs = loadTxs();
 
 // ── Migrate old categories ──
-(function() {
+function migrateTxs() {
   const drogerieKws = ["drogerie","dm ","rossmann","müller","budni","parfümerie","douglas","friseur","kosmetik"];
   let changed = false;
   allTxs.forEach(t => {
@@ -1438,10 +1454,11 @@ let allTxs = loadTxs();
       if (!hasMatch) { t.category = "unkategorisiert"; changed = true; }
     }
   });
-  if (changed) saveTxs();
-})();
+  if (changed) { try { localStorage.setItem("finanzcheck_txs", JSON.stringify(allTxs)); } catch(e) {} }
+}
 let activeMonth = null;
 let activeCat = null;
+let activeFixed = null; // null | "fix" | "var" (Filter der Buchungsliste)
 let activeView = null; // null | "exp" | "inc"
 let pickerTxIndex = null;
 
@@ -1541,13 +1558,12 @@ function openCatPicker(txIdx) {
         Kein bekanntes Keyword in der Buchung erkannt – deshalb „Sonstiges". Tippe auf eine Kategorie um sie zu ändern und das Keyword zu lernen.
       </div>`;
   } else if (matchedKw) {
-    const isUserKw = true; // all kws are editable now
     reasonHtml = `
       <div style="margin:10px 16px 4px;padding:10px 12px;background:${CATS[currentCat]?.color}18;border:1px solid ${CATS[currentCat]?.color}44;border-radius:10px;font-size:12px;line-height:1.5">
         <span style="font-size:14px">${CATS[currentCat]?.icon}</span>
         <strong style="color:var(--text)"> Erkannt wegen:</strong>
-        <span style="display:inline-block;margin:4px 4px 0 0;background:${CATS[currentCat]?.color}33;color:${CATS[currentCat]?.color};border-radius:6px;padding:2px 8px;font-size:12px;font-weight:700">${matchedKw}</span>
-        ${isUserKw ? '<span style="font-size:10px;color:var(--accent);margin-left:4px">🔧 von dir gelernt</span>' : ''}
+        <span style="display:inline-block;margin:4px 4px 0 0;background:${CATS[currentCat]?.color}33;color:${CATS[currentCat]?.color};border-radius:6px;padding:2px 8px;font-size:12px;font-weight:700">${esc(matchedKw)}</span>
+        <span style="font-size:10px;color:var(--accent);margin-left:4px">🔧 von dir gelernt</span>
       </div>`;
   } else if (currentCat !== "unkategorisiert") {
     reasonHtml = `
@@ -1562,12 +1578,12 @@ function openCatPicker(txIdx) {
     reasonHtml = `
       <div style="margin:10px 16px 4px;padding:10px 12px;background:#60a5fa18;border:1px solid #60a5fa33;border-radius:10px;font-size:12px;line-height:1.6">
         <strong style="color:var(--text)">✂️ Aufgeteilt:</strong><br>
-        ${tx.splits.map(function(sp){ const c = CATS[sp.category] || {icon:"📦",label:sp.category}; return c.icon + " " + c.label + ": <strong style='color:var(--text)'>" + fmtAmount(tx.amount < 0 ? -sp.amount : sp.amount, tx.bank) + "</strong>"; }).join("<br>")}
+        ${tx.splits.map(function(sp){ const c = CATS[sp.category] || {icon:"📦",label:sp.category}; return c.icon + " " + esc(c.label) + ": <strong style='color:var(--text)'>" + fmtAmount(tx.amount < 0 ? -sp.amount : sp.amount, tx.bank) + "</strong>"; }).join("<br>")}
       </div>`;
   }
   document.getElementById("picker-desc-preview").innerHTML = `
     <div style="padding:10px 16px 0;font-size:12px;color:var(--muted)">
-      Buchung: <span style="color:var(--text);font-weight:500">${desc}</span>
+      Buchung: <span style="color:var(--text);font-weight:500">${esc(desc)}</span>
     </div>
     ${reasonHtml}
     <div style="padding:8px 16px 0"><button onclick="openSplitSheet()" style="width:100%;padding:10px;border-radius:12px;border:1px solid #60a5fa44;background:#60a5fa11;color:#60a5fa;font-size:14px;font-weight:600;cursor:pointer">✂️ ${tx.splits ? "Aufteilung bearbeiten" : "Auf mehrere Kategorien aufteilen"}</button></div>
@@ -1579,14 +1595,14 @@ function openCatPicker(txIdx) {
     const kw = findMatchingKeyword(desc, k);
     const isCurrent = !tx.splits && tx.category === k;
     const kwBadge = kw
-      ? `<span style="font-size:10px;background:${c.color}22;color:${c.color};border-radius:5px;padding:2px 6px;margin-left:4px;font-weight:600">${kw}</span>`
+      ? `<span style="font-size:10px;background:${c.color}22;color:${c.color};border-radius:5px;padding:2px 6px;margin-left:4px;font-weight:600">${esc(kw)}</span>`
       : "";
     return `
     <div class="cat-pick-row" onclick="pickCat('${k}')" style="${isCurrent ? `background:${c.color}11;border-left:3px solid ${c.color};` : "border-left:3px solid transparent;"}">
       <div class="cat-pick-ico" style="background:${c.color}22;color:${c.color}">${c.icon}</div>
       <div class="cat-pick-info">
-        <div class="cat-pick-name" style="${isCurrent ? `color:${c.color}` : ""}">${c.label}${kwBadge}</div>
-        <div class="cat-pick-kw">${allKwsForCat(k).slice(0,4).join(", ")}${allKwsForCat(k).length>4?"…":""}</div>
+        <div class="cat-pick-name" style="${isCurrent ? `color:${c.color}` : ""}">${esc(c.label)}${kwBadge}</div>
+        <div class="cat-pick-kw">${esc(allKwsForCat(k).slice(0,4).join(", "))}${allKwsForCat(k).length>4?"…":""}</div>
       </div>
       ${isCurrent ? `<span class="cat-pick-check" style="color:${c.color}">✓</span>` : ''}
     </div>`;
@@ -1662,7 +1678,7 @@ function applyPickCat(newCat, kw) {
     allTxs.forEach(function(t, i) {
       if (i === pickerTxIndex) return;
       if (t.manual) return;
-      if ((t.description || "").toLowerCase().includes(kw)) {
+      if (kwMatch(t.description || "", kw)) {
         t.category = newCat;
         changedIndices.push(i);
         reCatCount++;
@@ -1712,7 +1728,7 @@ function renderSplitRows() {
   const opts = function(sel) {
     return '<option value="">Kategorie wählen…</option>' + Object.entries(CATS)
       .filter(([k]) => k !== "unkategorisiert")
-      .map(([k, c]) => '<option value="' + k + '"' + (k === sel ? " selected" : "") + '>' + c.icon + " " + c.label + '</option>').join("");
+      .map(([k, c]) => '<option value="' + k + '"' + (k === sel ? " selected" : "") + '>' + c.icon + " " + esc(c.label) + '</option>').join("");
   };
   const css = "background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px;font-size:14px;";
   document.getElementById("split-rows").innerHTML = splitRows.map(function(r, i) {
@@ -1838,9 +1854,9 @@ function renderSettings() {
     <div onclick="openCatDetail('${k}')" style="display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--border);cursor:pointer;active:background:var(--surface2)">
       <div style="width:40px;height:40px;border-radius:12px;background:${c.color}22;color:${c.color};display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0">${c.icon}</div>
       <div style="flex:1;min-width:0">
-        <div style="font-size:15px;font-weight:600">${c.label}</div>
+        <div style="font-size:15px;font-weight:600">${esc(c.label)}</div>
         <div style="font-size:12px;color:var(--muted);margin-top:2px">
-          ${kwCount > 0 ? `${kwCount} Keywords` : "Keine Keywords"}
+          ${c.fixed ? "🔒 Fix · " : ""}${kwCount > 0 ? `${kwCount} Keywords` : "Keine Keywords"}
           ${txCount > 0 ? ` · ${txCount} Buchungen` : ""}
         </div>
       </div>
@@ -1889,7 +1905,7 @@ function renderIgnoredSheet() {
     var amtColor = t.amount < 0 ? "var(--red)" : "var(--green)";
     return "<div style='display:flex;align-items:center;gap:10px;padding:12px 20px;border-bottom:1px solid var(--border)'>"
       + "<div style='flex:1;min-width:0'>"
-      + "<div style='font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>" + (t.description || "—") + "</div>"
+      + "<div style='font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>" + esc(t.description || "—") + "</div>"
       + "<div style='font-size:11px;color:var(--muted);margin-top:2px'>" + d.getDate() + "." + (d.getMonth()+1) + "." + d.getFullYear() + "</div>"
       + "</div>"
       + "<div style='font-size:13px;font-weight:600;color:" + amtColor + ";white-space:nowrap;margin-right:8px'>" + amt + "</div>"
@@ -1936,7 +1952,7 @@ function openCatDetail(catKey) {
   const allActive = [...activeBuiltIn, ...myKws];
 
   document.getElementById("cat-detail-title").innerHTML =
-    `<span style="margin-right:8px">${c.icon}</span>${c.label}`;
+    `<span style="margin-right:8px">${c.icon}</span>${esc(c.label)}`;
   document.getElementById("cat-detail-edit-btn").dataset.catKey = catKey;
 
   document.getElementById("cat-detail-content").innerHTML = `
@@ -1958,9 +1974,9 @@ function openCatDetail(catKey) {
           const isBuiltIn = builtInKws.includes(w);
           const hits = allTxs.filter(t => (t.description||"").toLowerCase().includes(w)).length;
           return `<span style="display:inline-flex;align-items:center;gap:5px;background:${c.color}22;border:1px solid ${c.color}66;color:${c.color};border-radius:20px;padding:5px 10px;font-size:13px;font-weight:600">
-            ${w}${isBuiltIn ? ' <span style="font-size:9px;opacity:0.6;font-weight:400">●</span>' : ''}
+            ${esc(w)}${isBuiltIn ? ' <span style="font-size:9px;opacity:0.6;font-weight:400">●</span>' : ''}
             ${hits > 0 ? `<span style="font-size:10px;background:${c.color}33;border-radius:10px;padding:1px 5px;font-weight:700">${hits}</span>` : ''}
-            <button onclick="delKwFromDetail('${catKey}','${w}')" style="background:none;border:none;color:${c.color};cursor:pointer;font-size:16px;padding:0;line-height:1;opacity:0.6">×</button>
+            <button onclick="delKwFromDetail('${catKey}','${escJs(w)}')" style="background:none;border:none;color:${c.color};cursor:pointer;font-size:16px;padding:0;line-height:1;opacity:0.6">×</button>
           </span>`;
         }).join("") : `<span style="color:var(--muted);font-size:13px">Keine Keywords</span>`}
         ${removed.length ? removed.map(w => `
@@ -2108,6 +2124,7 @@ function openNewCat() {
   document.getElementById("new-cat-emoji-input").value = "";
   document.getElementById("new-cat-emoji-preview").textContent = "✨";
   document.getElementById("new-cat-name-input").value = "";
+  document.getElementById("new-cat-fixed-input").checked = false;
   selectedColor = PALETTE[5];
   document.getElementById("color-swatches").innerHTML = renderSwatches(null);
   document.querySelectorAll(".bottom-sheet").forEach(s=>s.classList.remove("open"));
@@ -2126,6 +2143,7 @@ function openEditCat() {
   document.getElementById("new-cat-emoji-input").value = c.icon || "";
   document.getElementById("new-cat-emoji-preview").textContent = c.icon || "✨";
   document.getElementById("new-cat-name-input").value = c.label || "";
+  document.getElementById("new-cat-fixed-input").checked = !!c.fixed;
   selectedColor = c.color || PALETTE[5];
   document.getElementById("color-swatches").innerHTML = renderSwatches(_editCatKey);
   document.querySelectorAll(".bottom-sheet").forEach(s=>s.classList.remove("open"));
@@ -2189,12 +2207,7 @@ function saveNewCat() {
     CATS[key].label = name;
     CATS[key].icon  = emoji;
     CATS[key].color = selectedColor;
-    // If it's a user-created cat, persist it
-    if (CATS[key]) {
-      CATS[key].label = name;
-      CATS[key].icon  = emoji;
-      CATS[key].color = selectedColor;
-    }
+    CATS[key].fixed = document.getElementById("new-cat-fixed-input").checked;
     fsSaveCats(key).catch(function(e){ showToast("⚠️ Kategorie nicht gespeichert"); });
     closeAllSheets(); render(); renderSettings();
     showToast(`✅ „${name}" gespeichert`);
@@ -2203,7 +2216,7 @@ function saveNewCat() {
 
   // CREATE mode
   const key = "custom_" + name.toLowerCase().replace(/\s+/g,"_").replace(/[^a-z0-9_]/g,"") + "_" + Date.now();
-  CATS[key] = { label: name, icon: emoji, color: selectedColor, kw: [] };
+  CATS[key] = { label: name, icon: emoji, color: selectedColor, kw: [], fixed: document.getElementById("new-cat-fixed-input").checked };
   fsSaveCats(key).catch(function(e){ showToast("⚠️ Kategorie nicht gespeichert"); });
   closeAllSheets(); render(); renderSettings();
   showToast(`✅ „${name}" erstellt`);
@@ -2309,7 +2322,36 @@ function render() {
   document.getElementById("c-exp").textContent = fmtSummary(-totExp, acc === "all" ? "zkb" : acc) + (acc === "all" ? " CHF" : "");
   document.getElementById("c-inc").textContent = fmtSummary(totInc, acc === "all" ? "zkb" : acc) + (acc === "all" ? " CHF" : "");
   document.getElementById("c-bal").textContent = fmtSummary(totInc-totExp, acc === "all" ? "zkb" : acc) + (acc === "all" ? " CHF" : "");
-  document.getElementById("c-cnt").textContent = mExp.length+" Buchungen";
+  document.getElementById("c-cnt").textContent = new Set(mExp.map(t=>t._orig||t)).size+" Buchungen";
+
+  // Fix vs. variabel
+  const isFix = t => !!(CATS[t.category] && CATS[t.category].fixed);
+  const fixTot = mExp.filter(isFix).reduce((s,t)=>s+normAmt(t),0);
+  const varTot = totExp - fixTot;
+  const fixPct = totExp > 0 ? (fixTot / totExp * 100) : 0;
+  const anyFixCat = Object.values(CATS).some(c => c.fixed);
+  const fixCur = acc === "all" ? " CHF" : "";
+  document.getElementById("fixed-sec").innerHTML = !anyFixCat
+    ? `<div class="card" style="padding:12px 14px;font-size:13px;color:var(--muted)">🔒 Markiere Kategorien als <strong style="color:var(--text)">Fixkosten</strong> (Einstellungen → Kategorie → Bearbeiten), um hier den Fixkosten-Anteil zu sehen.</div>`
+    : `<div class="card" style="padding:14px">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px">
+          <div class="sec-title" style="margin:0">Fixkosten-Anteil</div>
+          <div style="font-size:22px;font-weight:800;color:var(--accent)">${fixPct.toFixed(0)}%</div>
+        </div>
+        <div style="height:10px;border-radius:6px;background:var(--surface2);overflow:hidden;margin-bottom:12px">
+          <div style="width:${fixPct.toFixed(1)}%;height:100%;background:var(--accent)"></div>
+        </div>
+        <div style="display:flex;gap:10px">
+          <div onclick="toggleFixed('fix')" style="flex:1;cursor:pointer;border-radius:10px;padding:8px 10px;border:2px solid ${activeFixed==='fix'?'var(--accent)':'transparent'};background:var(--surface2)">
+            <div style="font-size:11px;color:var(--muted)">🔒 FIX</div>
+            <div style="font-size:15px;font-weight:700">${fmtSummary(-fixTot, acc === "all" ? "zkb" : acc)}${fixCur}</div>
+          </div>
+          <div onclick="toggleFixed('var')" style="flex:1;cursor:pointer;border-radius:10px;padding:8px 10px;border:2px solid ${activeFixed==='var'?'var(--accent)':'transparent'};background:var(--surface2)">
+            <div style="font-size:11px;color:var(--muted)">🔄 VARIABEL</div>
+            <div style="font-size:15px;font-weight:700">${fmtSummary(-varTot, acc === "all" ? "zkb" : acc)}${fixCur}</div>
+          </div>
+        </div>
+      </div>`;
 
   const byCat={};
   mExp.forEach(t=>{ byCat[t.category]=(byCat[t.category]||0)+normAmt(t); });
@@ -2323,14 +2365,16 @@ function render() {
     `<div class="cat-row" onclick="selCat('${c.key}')">
       <span class="dot" style="background:${c.color}"></span>
       <span style="font-size:11px">${c.icon}</span>
-      <span class="cat-name">${c.label}</span>
+      <span class="cat-name">${esc(c.label)}${(CATS[c.key]&&CATS[c.key].fixed)?" 🔒":""}</span>
       <span class="cat-amt">${fmtSummary(-c.value, acc)}</span>
     </div>`
   ).join("") || `<div style="color:var(--muted);font-size:13px;padding:6px">Keine Ausgaben</div>`;
 
   // Determine which transactions to show based on activeView / activeCat
   let baseList;
-  if (activeCat) {
+  if (activeFixed) {
+    baseList = mExp.filter(t => isFix(t) === (activeFixed === "fix"));
+  } else if (activeCat) {
     baseList = mExp.filter(t=>t.category===activeCat);
   } else if (activeView === "exp") {
     baseList = mExp; // expenses only (amount < 0)
@@ -2348,8 +2392,8 @@ function render() {
     return `<div class="tx-row${t.ignored?" ignored-row":""}" onclick="openCatPicker(${idx})" style="${t.ignored?"opacity:0.4;":""}">
       <div class="tx-ico" style="background:${c.color}22;color:${c.color}">${t.ignored?"🚫":c.icon}</div>
       <div class="tx-info">
-        <div class="tx-desc">${(t.description||"").slice(0,44)}${(t.description||"").length>44?"…":""}</div>
-        <div class="tx-meta">${d.getDate()}.${d.getMonth()+1}.${d.getFullYear()} · ${t.ignored?"Ignoriert":c.label}${t.bank==="spk"?" · EUR":t.bank==="zkb"?" · CHF":""}${splitInfo}</div>
+        <div class="tx-desc">${esc((t.description||"").slice(0,44))}${(t.description||"").length>44?"…":""}</div>
+        <div class="tx-meta">${d.getDate()}.${d.getMonth()+1}.${d.getFullYear()} · ${t.ignored?"Ignoriert":esc(c.label)}${t.bank==="spk"?" · EUR":t.bank==="zkb"?" · CHF":""}${splitInfo}</div>
       </div>
       <div class="tx-amt ${t.amount<0?"neg":"pos"}">${fmtAmount(t.amount, t.bank)}</div>
     </div>`;
@@ -2419,8 +2463,9 @@ function selectYear(y) {
 }
 
 
-function selCat(k){ activeCat=activeCat===k?null:k; activeView=null; render(); }
-function toggleView(v){ activeView = activeView===v ? null : v; activeCat=null; render(); }
+function selCat(k){ activeCat=activeCat===k?null:k; activeView=null; activeFixed=null; render(); }
+function toggleFixed(w){ activeFixed = activeFixed===w ? null : w; activeCat=null; activeView=null; render(); }
+function toggleView(v){ activeView = activeView===v ? null : v; activeCat=null; activeFixed=null; render(); }
 
 async function handleFile(file) {
   document.getElementById("loading").style.display="flex";
@@ -2469,8 +2514,17 @@ async function handleFile(file) {
     showErrorToast("Keine Buchungen gefunden", dataLines===0 ? "Die Datei enthält nur die Kopfzeile." : dataLines + " Zeilen gefunden, aber keine lesbare Buchung."); return;
   }
 
+  // Duplikat-Check mit Zähler: zwei gleiche Buchungen am selben Tag bleiben beide erhalten,
+  // nur bereits vorhandene Anzahl wird abgezogen. Vergleich über lokalen Kalendertag.
+  const existingCount = {};
+  allTxs.forEach(function(e) {
+    const k = dayKey(e.date) + "|" + e.amount + "|" + e.description;
+    existingCount[k] = (existingCount[k] || 0) + 1;
+  });
   const uniqueTxs = newTxs.filter(function(t) {
-    return !allTxs.some(function(e) { return e.date===t.date && e.amount===t.amount && e.description===t.description; });
+    const k = dayKey(t.date) + "|" + t.amount + "|" + t.description;
+    if (existingCount[k] > 0) { existingCount[k]--; return false; }
+    return true;
   });
   const dupes = newTxs.length - uniqueTxs.length;
 
@@ -2578,7 +2632,8 @@ function removeDuplicates() {
   const before = allTxs.length;
   const seen = new Set();
   allTxs = allTxs.filter(function(t) {
-    const key = t.date + "|" + t.amount + "|" + (t.description || "");
+    if (t.sub) return true; // Unterbuchungen einer Sammelbuchung sind echte Einzelbuchungen: nie entfernen
+    const key = dayKey(t.date) + "|" + t.amount + "|" + (t.description || "");
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -2628,7 +2683,7 @@ function clearData(){
     showLoading("🗑 Lösche alles…");
     try {
       // 1. Buchungen
-      allTxs = []; activeMonth = null; activeCat = null; activeView = null; activeAccount = "all"; catStates = {};
+      allTxs = []; activeMonth = null; activeCat = null; activeView = null; activeFixed = null; activeAccount = "all"; catStates = {};
       try { localStorage.setItem("finanzcheck_txs", "[]"); } catch(e) {}
 
       // 2. Kategorien + Keywords auf Standard zurücksetzen (lokal)
@@ -2938,13 +2993,14 @@ function renderPrognose() {
       class="legend-chip"
       style="${bg}border:2px solid ${border};color:${cat.color}">
       <span class="legend-chip-dot" style="background:${cat.color}"></span>
-      <span class="legend-chip-label">${cat.icon} ${cat.label}</span>
+      <span class="legend-chip-label">${cat.icon} ${esc(cat.label)}</span>
     </div>`;
   }).join("");
 
   const avg = allMonthExp.reduce((s,v)=>s+v,0) / allMonthExp.length;
   const avgInc = allMonthInc.reduce((s,v)=>s+v,0) / allMonthInc.length;
   const trend = allMonthExp.length >= 2 ? allMonthExp[allMonthExp.length-1] - allMonthExp[allMonthExp.length-2] : 0;
+  const avgFix = exp.filter(t => CATS[t.category] && CATS[t.category].fixed).reduce((s,t)=>s+normE(t),0) / allMonths.length;
   const savingsRate = avgInc > 0 ? ((avgInc - avg) / avgInc * 100).toFixed(0) : "—";
 
   document.getElementById("prog-stats").innerHTML = `
@@ -2952,6 +3008,8 @@ function renderPrognose() {
     <div class="card"><div class="card-label">Ø Einnahmen/Monat</div><div class="card-val green">${fmtSummary(avgInc, summAcc)}</div></div>
     <div class="card"><div class="card-label">Trend zum Vormonat</div><div class="card-val ${trend>0?"red":"green"}">${trend>0?"+":""}${fmtSummary(-trend, summAcc)}</div></div>
     <div class="card"><div class="card-label">Sparquote</div><div class="card-val blue">${savingsRate}%</div></div>
+    <div class="card"><div class="card-label">🔒 Ø Fixkosten/Monat</div><div class="card-val red">${fmtSummary(-avgFix, summAcc)}</div></div>
+    <div class="card"><div class="card-label">Fixkosten-Anteil</div><div class="card-val blue">${avg > 0 ? (avgFix / avg * 100).toFixed(0) : "—"}${avg > 0 ? "%" : ""}</div></div>
   `;
 
   const topCats = Object.keys(allCatsMap).map(k=>({
@@ -2971,7 +3029,7 @@ function renderPrognose() {
     return `<div onclick="selectPrognoseCat('${key}')" style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px;cursor:pointer;transition:background .15s;${rowBg}">
       <div style="width:36px;height:36px;border-radius:10px;background:${c.color}22;color:${c.color};display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0">${c.icon}</div>
       <div style="flex:1">
-        <div style="font-size:14px;font-weight:600">${c.label}</div>
+        <div style="font-size:14px;font-weight:600">${esc(c.label)}</div>
         <div style="font-size:12px;color:var(--muted)">Ø ${fmtSummary(-catAvg, summAcc)}/Monat</div>
       </div>
       <div style="text-align:right">
