@@ -422,7 +422,7 @@
     <span class="sheet-title">Menü</span>
   </div>
   <div id="burger-sheet-content">
-    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Scroll-Fix v6</div>
+    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Prognose-Filter v7</div>
     <div class="burger-row" onclick="closeBurgerThen(triggerUpload)">
       <span class="burger-row-icon">📂</span>
       <span>CSV importieren</span>
@@ -3404,7 +3404,6 @@ function renderPrognose() {
   const monthExp = months.map(m => exp.filter(t=>mk(t.date)===m).reduce((s,t)=>s+normE(t),0));
   const monthInc = months.map(m => inc.filter(t=>mk(t.date)===m).reduce((s,t)=>s+normI(t),0));
   // Stats + forecast use all months for better averages
-  const allMonthExp = allMonths.map(m => expAll.filter(t=>mk(t.date)===m).reduce((s,t)=>s+normE(t),0));
   const allMonthInc = allMonths.map(m => inc.filter(t=>mk(t.date)===m).reduce((s,t)=>s+normI(t),0));
   const summAcc = acc === "all" ? "zkb" : acc;
   // Datenreihen: einzelne Kategorien oder Oberkategorien
@@ -3443,6 +3442,12 @@ function renderPrognose() {
     return { key: k, color, values };
   }).filter(c => c.values.some(v => v > 0));
 
+  // Ausgeblendete/ausgewählte Kategorien gelten auch für Kennzahlen, Durchschnitt und Prognose
+  const seriesVisible = t => includedKeys.length > 0 ? includedKeys.includes(serKey(t))
+    : excludedKeys.length > 0 ? !excludedKeys.includes(serKey(t)) : true;
+  const statExp = expAll.filter(seriesVisible);
+  const allMonthExp = allMonths.map(m => statExp.filter(t=>mk(t.date)===m).reduce((s,t)=>s+normE(t),0));
+
   // Filter bar data by catStates
   let visibleCatData = catBarData;
   if (includedKeys.length > 0) {
@@ -3476,11 +3481,11 @@ function renderPrognose() {
   const avg = allMonthExp.reduce((s,v)=>s+v,0) / allMonthExp.length;
   const avgInc = allMonthInc.reduce((s,v)=>s+v,0) / allMonthInc.length;
   const trend = allMonthExp.length >= 2 ? allMonthExp[allMonthExp.length-1] - allMonthExp[allMonthExp.length-2] : 0;
-  const avgFix = expAll.filter(t => CATS[t.category] && CATS[t.category].fixed).reduce((s,t)=>s+normE(t),0) / allMonths.length;
+  const avgFix = statExp.filter(t => CATS[t.category] && CATS[t.category].fixed).reduce((s,t)=>s+normE(t),0) / allMonths.length;
   const savingsRate = avgInc > 0 ? ((avgInc - avg) / avgInc * 100).toFixed(0) : "—";
 
   document.getElementById("prog-stats").innerHTML = `
-    <div class="card"><div class="card-label">Ø Ausgaben/Monat</div><div class="card-val red">${fmtSummary(-avg, summAcc)}</div></div>
+    <div class="card"><div class="card-label">Ø Ausgaben/Monat${hasFilter ? " (Auswahl)" : ""}</div><div class="card-val red">${fmtSummary(-avg, summAcc)}</div></div>
     <div class="card"><div class="card-label">Ø Einnahmen/Monat</div><div class="card-val green">${fmtSummary(avgInc, summAcc)}</div></div>
     <div class="card"><div class="card-label">Trend zum Vormonat</div><div class="card-val ${trend>0?"red":"green"}">${trend>0?"+":""}${fmtSummary(-trend, summAcc)}</div></div>
     <div class="card"><div class="card-label">Sparquote</div><div class="card-val blue">${savingsRate}%</div></div>
@@ -3521,7 +3526,7 @@ function renderPrognose() {
 
   document.getElementById("next-month-forecast").innerHTML = `
     <div style="background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:16px;margin:0 16px">
-      <div style="font-size:12px;color:var(--muted);margin-bottom:12px">Basierend auf den letzten ${Math.min(monthExp.length,3)} Monaten</div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:12px">Basierend auf den letzten ${Math.min(monthExp.length,3)} Monaten${hasFilter ? (includedKeys.length > 0 ? " · nur ausgewählte Kategorien" : " · ohne ausgeblendete Kategorien") : ""}</div>
       <div style="display:flex;flex-direction:column;gap:10px">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <span style="color:var(--muted);font-size:14px">Erwartete Ausgaben</span>
