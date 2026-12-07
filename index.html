@@ -508,6 +508,22 @@
   <div class="sheet-scroll-inner" id="settings-content"></div>
 </div>
 
+<!-- GROUP SHEET -->
+<div class="bottom-sheet" id="group-sheet">
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeGroupSheet()"></div>
+  <div class="sheet-header">
+    <span class="sheet-title" id="group-sheet-title">📂 Oberkategorie</span>
+    <button onclick="closeGroupSheet()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
+  </div>
+  <div class="sheet-scroll-inner" style="padding:12px 16px 24px">
+    <input id="group-name-input" placeholder="Name, z.B. Wohnen" autocomplete="off" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px 14px;color:var(--text);font-size:16px;outline:none;margin-bottom:14px">
+    <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600;margin-bottom:8px">Kategorien in dieser Oberkategorie</div>
+    <div id="group-cat-list"></div>
+    <button onclick="saveGroup()" style="width:100%;background:var(--accent);color:#0f172a;border:none;border-radius:12px;padding:12px;font-size:15px;font-weight:700;cursor:pointer;margin-top:12px">Speichern</button>
+    <button id="group-delete-btn" onclick="deleteGroup()" style="display:none;width:100%;margin-top:8px;background:transparent;color:#f87171;border:1px solid #f8717144;border-radius:12px;padding:11px;font-size:14px;font-weight:600;cursor:pointer">Oberkategorie löschen</button>
+  </div>
+</div>
+
 <!-- CATEGORY DETAIL SHEET -->
 <div class="bottom-sheet" id="cat-detail-sheet">
   <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
@@ -925,6 +941,7 @@ async function fsLoadAll() {
   const settSnap = await db.collection("shared").doc("data").collection("settings").doc("config").get();
   if (settSnap.exists) {
     const s = settSnap.data();
+    if (Array.isArray(s.groups)) GROUPS = s.groups.filter(g => typeof g === "string" && g.trim());
     if (s.eurToChf) { eurToChf = s.eurToChf; localStorage.setItem("finanzcheck_eurChf", String(eurToChf)); }
 
     // ── One-time migration: merge old userKws into CATS[key].kw ──
@@ -962,7 +979,7 @@ async function fsSaveSettings() {
   }
   if (!currentUser) return;
   await db.collection("shared").doc("data").collection("settings").doc("config").set(
-    { eurToChf: eurToChf }
+    { eurToChf: eurToChf, groups: GROUPS }
   );
 }
 
@@ -1518,6 +1535,7 @@ let activeCat = null;
 let activeGroup = null; // Filter nach Oberkategorie
 let activeFixed = null; // null | "fix" | "var" (Filter der Buchungsliste)
 let activeView = null; // null | "exp" | "inc"
+let GROUPS = []; // gespeicherte Oberkategorien (auch leere)
 let _newCatFromPicker = null; // Index der Buchung, wenn die neue Kategorie direkt aus dem Kategorie-Dialog erstellt wird
 let pickerTxIndex = null;
 
@@ -1885,6 +1903,82 @@ function removeSplit() {
 // ── Settings ──
 function openSettings() { renderSettings(); openSheet("settings-sheet"); }
 
+// ── Oberkategorien verwalten ──
+let _grpEditName = null; // null = neue Oberkategorie
+let _grpSel = new Set();
+
+function openGroupSheet(name) {
+  _grpEditName = name;
+  _grpSel = new Set(Object.keys(CATS).filter(k => name && (CATS[k].group || "").trim() === name));
+  document.getElementById("group-sheet-title").textContent = name ? "📂 " + name : "📂 Neue Oberkategorie";
+  document.getElementById("group-name-input").value = name || "";
+  document.getElementById("group-delete-btn").style.display = name ? "block" : "none";
+  renderGroupCatList();
+  document.querySelectorAll(".bottom-sheet").forEach(s => s.classList.remove("open"));
+  openSheet("group-sheet");
+}
+
+function renderGroupCatList() {
+  const keys = Object.keys(CATS).filter(k => k !== "unkategorisiert")
+    .sort((a, b) => (CATS[a].label || "").localeCompare(CATS[b].label || "", "de"));
+  document.getElementById("group-cat-list").innerHTML = keys.map(function(k) {
+    const c = CATS[k], on = _grpSel.has(k), other = (c.group || "").trim();
+    const hint = !on && other && other !== _grpEditName ? `<span style="font-size:11px;color:var(--muted)">aktuell in „${esc(other)}“</span>` : "";
+    return `<div onclick="toggleGroupCat('${escJs(k)}')" style="display:flex;align-items:center;gap:10px;padding:10px 12px;margin-bottom:6px;border-radius:12px;cursor:pointer;background:var(--surface2);border:2px solid ${on ? "var(--accent)" : "transparent"}">
+      <span style="width:10px;height:10px;border-radius:50%;background:${c.color};flex-shrink:0"></span>
+      <span style="font-size:16px">${c.icon}</span>
+      <span style="flex:1;font-size:14px;font-weight:600">${esc(c.label)}</span>
+      ${hint}
+      <span style="width:22px;height:22px;border-radius:6px;border:2px solid ${on ? "var(--accent)" : "var(--border)"};background:${on ? "var(--accent)" : "transparent"};color:#0f172a;font-weight:800;font-size:14px;display:flex;align-items:center;justify-content:center">${on ? "✓" : ""}</span>
+    </div>`;
+  }).join("");
+}
+
+function toggleGroupCat(k) {
+  if (_grpSel.has(k)) _grpSel.delete(k); else _grpSel.add(k);
+  renderGroupCatList();
+}
+
+function closeGroupSheet() {
+  document.getElementById("backdrop").classList.remove("open");
+  document.querySelectorAll(".bottom-sheet").forEach(s => s.classList.remove("open"));
+  openSettings();
+}
+
+function saveGroup() {
+  const name = document.getElementById("group-name-input").value.trim();
+  if (!name) { showToast("⚠️ Bitte einen Namen eingeben"); return; }
+  const clash = groupNames().some(g => g.toLowerCase() === name.toLowerCase() && g !== _grpEditName);
+  if (clash) { showToast("⚠️ Diese Oberkategorie gibt es schon"); return; }
+  const old = _grpEditName;
+  Object.keys(CATS).forEach(function(k) {
+    if (k === "unkategorisiert") return;
+    const cur = (CATS[k].group || "").trim();
+    if (_grpSel.has(k)) CATS[k].group = name;
+    else if (cur === name || (old && cur === old)) CATS[k].group = "";
+  });
+  GROUPS = GROUPS.filter(g => g !== old && g !== name).concat([name]);
+  fsSaveCats().catch(function() { showToast("⚠️ Kategorien nicht gespeichert"); });
+  fsSaveSettings().catch(function() { showToast("⚠️ Oberkategorie nicht gespeichert"); });
+  render();
+  showToast("✅ „" + name + "“ gespeichert · " + _grpSel.size + " Kategorie" + (_grpSel.size !== 1 ? "n" : ""));
+  closeGroupSheet();
+}
+
+function deleteGroup() {
+  const name = _grpEditName;
+  if (!name) return;
+  showConfirm("Oberkategorie „" + name + "“ löschen? Die Kategorien bleiben erhalten, verlieren aber ihre Oberkategorie.", function() {
+    Object.keys(CATS).forEach(function(k) { if ((CATS[k].group || "").trim() === name) CATS[k].group = ""; });
+    GROUPS = GROUPS.filter(g => g !== name);
+    fsSaveCats().catch(function() { showToast("⚠️ Nicht gespeichert"); });
+    fsSaveSettings().catch(function() { showToast("⚠️ Nicht gespeichert"); });
+    render();
+    showToast("🗑 Oberkategorie gelöscht");
+    closeGroupSheet();
+  });
+}
+
 function renderSettings() {
   const chfFromEur = (1 / eurToChf).toFixed(4);
   const exchangeBlock = `
@@ -1913,6 +2007,24 @@ function renderSettings() {
       <button onclick="applyExchangeRate()" style="width:100%;background:var(--accent);color:#0f172a;border:none;border-radius:10px;padding:9px;font-size:14px;font-weight:700;cursor:pointer">
         Kurs übernehmen
       </button>
+    </div>`;
+
+  const gNames = groupNames();
+  const groupBlock = `
+    <div style="padding:16px 20px;border-bottom:1px solid var(--border)">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+        <span style="font-size:18px">📂</span>
+        <span style="font-size:15px;font-weight:600">Oberkategorien</span>
+      </div>
+      ${gNames.length ? gNames.map(function(g) {
+        const n = Object.values(CATS).filter(c => (c.group || "").trim() === g).length;
+        return `<div onclick="openGroupSheet('${escJs(g)}')" style="display:flex;align-items:center;gap:10px;background:var(--surface2);border-radius:12px;padding:11px 14px;margin-bottom:6px;cursor:pointer">
+          <span style="flex:1;font-size:14px;font-weight:600">${esc(g)}</span>
+          <span style="font-size:12px;color:var(--muted)">${n} Kategorie${n !== 1 ? "n" : ""}</span>
+          <span style="color:var(--muted)">›</span>
+        </div>`;
+      }).join("") : `<div style="font-size:13px;color:var(--muted);margin-bottom:10px">Noch keine Oberkategorien. Lege eine an und ordne ihr Kategorien zu.</div>`}
+      <button onclick="openGroupSheet(null)" style="width:100%;background:var(--surface2);border:1px dashed var(--accent);color:var(--accent);border-radius:12px;padding:11px;font-size:14px;font-weight:600;cursor:pointer;margin-top:4px">+ Neue Oberkategorie</button>
     </div>`;
 
   const newCatBtn = `
@@ -1957,7 +2069,7 @@ function renderSettings() {
       + "</div>"
       + "</div>";
   }
-  document.getElementById("settings-content").innerHTML = ignoredEntry + exchangeBlock + newCatBtn + catBlocks;
+  document.getElementById("settings-content").innerHTML = ignoredEntry + exchangeBlock + groupBlock + newCatBtn + catBlocks;
 }
 
 function unignoreTx(idx) {
@@ -2264,7 +2376,7 @@ function openNewCat() {
 }
 
 function groupNames() {
-  return [...new Set(Object.values(CATS).map(c => (c.group || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "de"));
+  return [...new Set(GROUPS.map(g => g.trim()).concat(Object.values(CATS).map(c => (c.group || "").trim())).filter(Boolean))].sort((a, b) => a.localeCompare(b, "de"));
 }
 function fillGroupList() {
   document.getElementById("group-list").innerHTML = groupNames().map(g => `<option value="${esc(g)}">`).join("");
@@ -2926,7 +3038,7 @@ function clearData(){
     showLoading("🗑 Lösche alles…");
     try {
       // 1. Buchungen
-      allTxs = []; activeMonth = null; activeCat = null; activeView = null; activeFixed = null; activeGroup = null; activeAccount = "all"; catStates = {};
+      allTxs = []; activeMonth = null; activeCat = null; activeView = null; activeFixed = null; activeGroup = null; activeAccount = "all"; catStates = {}; GROUPS = [];
       try { localStorage.setItem("finanzcheck_txs", "[]"); } catch(e) {}
 
       // 2. Kategorien + Keywords auf Standard zurücksetzen (lokal)
@@ -2943,6 +3055,7 @@ function clearData(){
         snap.docs.forEach(function(d) { b.delete(d.ref); });
         await b.commit();
         await fsSaveCats(); // Vollschreiben der Standard-Kategorien
+        await fsSaveSettings();
       }
       fsLog('clearData: Buchungen, Keywords und eigene Kategorien gelöscht', 'ok');
       showToast("🗑 Alles gelöscht");
@@ -3132,6 +3245,7 @@ addSwipeToClose("new-cat-sheet", closeNewCat);
 addSwipeToClose("cat-detail-sheet", closeAllSheets);
 addSwipeToClose("ignored-sheet", closeAllSheets);
 addSwipeToClose("split-sheet", closeAllSheets);
+addSwipeToClose("group-sheet", closeGroupSheet);
 
 // ── Prognose ──
 // catStates: key → "include" | "exclude" | undefined
