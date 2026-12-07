@@ -422,7 +422,7 @@
     <span class="sheet-title">Menü</span>
   </div>
   <div id="burger-sheet-content">
-    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Prognose-Filter v7</div>
+    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Diagramm-Highlight v8</div>
     <div class="burger-row" onclick="closeBurgerThen(triggerUpload)">
       <span class="burger-row-icon">📂</span>
       <span>CSV importieren</span>
@@ -728,6 +728,7 @@
         <div class="sec">
           <div class="sec-title" id="bar-chart-title">Monatsverlauf — Ausgaben</div>
           <div class="bar-wrap"><canvas id="bar-long" width="280" height="160" style="width:100%;height:auto"></canvas></div>
+          <div id="bar-highlight"></div>
           <div id="bar-legend"></div>
         </div>
         <div class="cards" id="prog-stats"></div>
@@ -1422,7 +1423,7 @@ function drawBar(canvas, labels, values) {
   });
 }
 
-function drawStackedBar(canvas, labels, catData, totals) {
+function drawStackedBar(canvas, labels, catData, totals, highlightKey) {
   // catData: [{color, values: [perMonth]}]
   // totals: [sumPerMonth]
   const dpr = window.devicePixelRatio || 1;
@@ -1431,6 +1432,7 @@ function drawStackedBar(canvas, labels, catData, totals) {
   const ctx = canvas.getContext("2d"); ctx.scale(dpr, dpr);
   const W = rect.width, H = rect.height;
   ctx.clearRect(0, 0, W, H);
+  canvas._segments = []; // Treffer-Bereiche für Antippen
   const p = { t: 18, r: 6, b: 32, l: 38 };
   const cW = W - p.l - p.r, cH = H - p.t - p.b;
   const max = Math.max(...totals, 1);
@@ -1459,13 +1461,22 @@ function drawStackedBar(canvas, labels, catData, totals) {
       if (v <= 0) return;
       const segH = (v / max) * cH;
       curY -= segH;
+      canvas._segments.push({ x: x, y: curY, w: bW, h: segH, key: cat.key, idx: i, value: v });
       ctx.fillStyle = cat.color;
+      // Ausgewählte Kategorie hervorheben, alle anderen abdunkeln
+      const dim = highlightKey && cat.key !== highlightKey;
+      ctx.globalAlpha = dim ? 0.22 : 1;
       // Round top corners only on the topmost segment
       const isTop = Math.abs(curY - (p.t + cH - totalH)) < 1.5;
       if (isTop) {
         ctx.beginPath(); ctx.roundRect(x, curY, bW, segH, [3, 3, 0, 0]); ctx.fill();
       } else {
         ctx.fillRect(x, curY, bW, segH);
+      }
+      ctx.globalAlpha = 1;
+      if (highlightKey && cat.key === highlightKey) {
+        ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2;
+        ctx.strokeRect(x + 1, curY + 1, bW - 2, Math.max(segH - 2, 1));
       }
     });
 
@@ -3335,9 +3346,24 @@ let catStates = {};
 let activePrognoseYear = null;
 let progFixFilter = null;   // null | "fix" | "var"
 let progView = "cat";       // "cat" | "group"
+let progHighlight = null;   // Kategorie-/Gruppen-Key, die im Diagramm hervorgehoben ist
+let progHighlightIdx = null; // Monats-Index des angetippten Balkens
+
+function clearProgHighlight() { progHighlight = null; progHighlightIdx = null; renderPrognose(); }
+
+// Tippen auf einen Farbbereich im Diagramm: Kategorie hervorheben (nochmal tippen oder daneben tippen hebt auf)
+function onBarClick(e) {
+  const canvas = e.currentTarget;
+  const r = canvas.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  const seg = (canvas._segments || []).find(sg => x >= sg.x - 3 && x <= sg.x + sg.w + 3 && y >= sg.y - 1 && y <= sg.y + Math.max(sg.h, 6) + 1);
+  if (!seg || (progHighlight === seg.key && progHighlightIdx === seg.idx)) { progHighlight = null; progHighlightIdx = null; }
+  else { progHighlight = seg.key; progHighlightIdx = seg.idx; }
+  renderPrognose();
+}
 
 function setProgFix(v) { progFixFilter = v; renderPrognose(); }
-function setProgView(v) { if (progView !== v) { progView = v; catStates = {}; } renderPrognose(); }
+function setProgView(v) { if (progView !== v) { progView = v; catStates = {}; progHighlight = null; } renderPrognose(); }
 
 function renderProgToggles() {
   const seg = (opts, cur, fn) => `<div style="display:flex;background:var(--surface2);border-radius:10px;padding:2px;gap:2px">` +
@@ -3457,7 +3483,25 @@ function renderPrognose() {
   }
 
   const visibleTotals = months.map((m, i) => visibleCatData.reduce((s, c) => s + c.values[i], 0));
-  drawStackedBar(barCanvas, months.map(m => ml(m).split(" ")[0]), visibleCatData, visibleTotals);
+  // Hervorhebung nur gültig, solange die Kategorie sichtbar ist
+  if (progHighlight && !visibleCatData.some(c => c.key === progHighlight)) progHighlight = null;
+  drawStackedBar(barCanvas, months.map(m => ml(m).split(" ")[0]), visibleCatData, visibleTotals, progHighlight);
+  const hlBox = document.getElementById("bar-highlight");
+  if (progHighlight) {
+    const hc = allCatsMap[progHighlight] || { label: progHighlight, icon: "", color: "#94a3b8" };
+    const hd = visibleCatData.find(c => c.key === progHighlight);
+    const hi = (progHighlightIdx != null && progHighlightIdx < months.length) ? progHighlightIdx : months.length - 1;
+    const hv = hd ? hd.values[hi] : 0, ht = visibleTotals[hi] || 0;
+    const hAvg = hd ? hd.values.reduce((a, b) => a + b, 0) / (hd.values.length || 1) : 0;
+    hlBox.innerHTML = `<div style="margin:10px 16px 0;padding:10px 12px;border-radius:12px;background:${hc.color}22;border:2px solid ${hc.color};display:flex;align-items:center;gap:10px">
+      <span style="font-size:20px">${hc.icon}</span>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:14px;font-weight:700;color:${hc.color}">${esc(hc.label)}</div>
+        <div style="font-size:12px;color:var(--muted)">${ml(months[hi])}: ${fmtSummary(-hv, summAcc)}${ht > 0 ? " · " + (hv / ht * 100).toFixed(0) + " % des Monats" : ""} · Ø ${fmtSummary(-hAvg, summAcc)}</div>
+      </div>
+      <button onclick="clearProgHighlight()" style="background:none;border:none;color:var(--muted);font-size:20px;cursor:pointer;padding:0 4px">×</button>
+    </div>`;
+  } else hlBox.innerHTML = "";
   document.getElementById("bar-chart-title").textContent = hasFilter
     ? (includedKeys.length > 0 ? "Monatsverlauf — Auswahl" : "Monatsverlauf — Gefiltert") + fixSuffix
     : "Monatsverlauf — Ausgaben" + fixSuffix;
@@ -3472,7 +3516,7 @@ function renderPrognose() {
     return `<div
       onclick="selectPrognoseCat('${escJs(c.key)}')"
       class="legend-chip"
-      style="${bg}border:2px solid ${border};color:${cat.color}">
+      style="${bg}border:2px solid ${progHighlight === c.key ? "#fff" : border};color:${cat.color};${progHighlight && progHighlight !== c.key ? "opacity:0.4;" : ""}">
       <span class="legend-chip-dot" style="background:${cat.color}"></span>
       <span class="legend-chip-label">${cat.icon} ${esc(cat.label)}</span>
     </div>`;
@@ -3507,7 +3551,7 @@ function renderPrognose() {
     let rowBg = "";
     if (state === "include") rowBg = `background:${c.color}18;`;
     if (state === "exclude") rowBg = "background:rgba(239,68,68,0.06);";
-    return `<div onclick="selectPrognoseCat('${escJs(key)}')" style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px;cursor:pointer;transition:background .15s;${rowBg}">
+    return `<div onclick="selectPrognoseCat('${escJs(key)}')" style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px;cursor:pointer;transition:background .15s;${progHighlight === key ? "box-shadow:inset 4px 0 0 " + c.color + ";" : ""}${progHighlight && progHighlight !== key ? "opacity:0.55;" : ""}${rowBg}">
       <div style="width:36px;height:36px;border-radius:10px;background:${c.color}22;color:${c.color};display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0">${c.icon}</div>
       <div style="flex:1">
         <div style="font-size:14px;font-weight:600">${esc(c.label)}</div>
@@ -3545,6 +3589,8 @@ function renderPrognose() {
     </div>
   `;
 }
+
+document.getElementById("bar-long").addEventListener("click", onBarClick);
 
 render();
 </script>
