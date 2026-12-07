@@ -418,7 +418,7 @@
     <span class="sheet-title">Menü</span>
   </div>
   <div id="burger-sheet-content">
-    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-06 · Farben v2</div>
+    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Gutschriften v4</div>
     <div class="burger-row" onclick="closeBurgerThen(triggerUpload)">
       <span class="burger-row-icon">📂</span>
       <span>CSV importieren</span>
@@ -1569,9 +1569,36 @@ function expandSplits(list) {
   return out;
 }
 
+// Gutschriften verrechnen: Ein Plus-Betrag in einer Ausgaben-Kategorie wird im selben Monat (und Konto)
+// von den Ausgaben dieser Kategorie abgezogen, höchstens bis zur Höhe der Ausgaben. Der Rest bleibt Einnahme.
+// Kategorien ohne Ausgaben (z.B. "Lohn") bleiben unverändert. Die echte Buchung wird nie verändert:
+// nur die Kopie bekommt _eff (wirksamer Betrag), den alle Summen und Diagramme verwenden.
+function effAmt(t) { return t._eff != null ? t._eff : t.amount; }
+
+function applyRefundNetting(list) {
+  const groups = {};
+  const keyOf = t => mk(t.date) + "|" + t.category + "|" + t.bank;
+  const eligible = t => t.category && t.category !== "unkategorisiert" && t.category !== "sonstiges";
+  list.forEach(function(t) {
+    if (!eligible(t)) return;
+    const g = groups[keyOf(t)] || (groups[keyOf(t)] = { E: 0, P: 0 });
+    if (t.amount < 0) g.E += -t.amount; else if (t.amount > 0) g.P += t.amount;
+  });
+  return list.map(function(t) {
+    if (!eligible(t)) return t;
+    const g = groups[keyOf(t)];
+    if (!g || g.E <= 0 || g.P <= 0) return t;
+    const credit = Math.min(g.E, g.P);
+    const f = t.amount < 0 ? (g.E - credit) / g.E : (g.P - credit) / g.P;
+    return Object.assign({}, t, { _eff: t.amount * f, _orig: t._orig || t });
+  });
+}
+
 function filteredTxs() {
-  if (activeAccount === "all") return expandSplits(allTxs.filter(t => !t.ignored));
-  return expandSplits(allTxs.filter(t => t.bank === activeAccount && !t.ignored));
+  const base = activeAccount === "all"
+    ? allTxs.filter(t => !t.ignored)
+    : allTxs.filter(t => t.bank === activeAccount && !t.ignored);
+  return applyRefundNetting(expandSplits(base));
 }
 
 // ── Sheets ──
@@ -2648,8 +2675,8 @@ function render() {
   const mInc = inc.filter(t=>mk(t.date)===activeMonth);
 
   // When showing all accounts, convert EUR→CHF using the exchange rate
-  function normAmt(t) { return acc === "all" ? Math.abs(toChf(t.amount, t.bank)) : Math.abs(t.amount); }
-  function normAmtSigned(t) { return acc === "all" ? toChf(t.amount, t.bank) : t.amount; }
+  function normAmt(t) { return acc === "all" ? Math.abs(toChf(effAmt(t), t.bank)) : Math.abs(effAmt(t)); }
+  function normAmtSigned(t) { return acc === "all" ? toChf(effAmt(t), t.bank) : effAmt(t); }
 
   const totExp = mExp.reduce((s,t)=>s+normAmt(t),0);
   const totInc = mInc.reduce((s,t)=>s+normAmtSigned(t),0);
@@ -2742,7 +2769,8 @@ function render() {
   function renderTxRow(t) {
     const c=CATS[t.category]||CATS.sonstiges, d=new Date(t.date);
     const idx = allTxs.indexOf(t._orig || t);
-    const splitInfo = t._orig ? ` · ✂️ Teil ${t._splitIdx+1}/${t._splitCount} von ${fmtAmount(t._orig.amount, t.bank)}` : "";
+    const splitInfo = (t._splitCount ? ` · ✂️ Teil ${t._splitIdx+1}/${t._splitCount} von ${fmtAmount(t._orig.amount, t.bank)}` : "")
+      + (t._eff != null && Math.abs(t._eff) < Math.abs(t.amount) - 0.005 ? (t.amount > 0 ? " · ↩ mit Ausgaben verrechnet" : " · ↩ teilweise erstattet") : "");
     return `<div class="tx-row${t.ignored?" ignored-row":""}" onclick="openCatPicker(${idx})" style="${t.ignored?"opacity:0.4;":""}">
       <div class="tx-ico" style="background:${c.color}22;color:${c.color}">${t.ignored?"🚫":c.icon}</div>
       <div class="tx-info">
@@ -3347,8 +3375,8 @@ function renderPrognose() {
   // Fix/Variabel-Filter gilt für Diagramm, Legende und Verlaufsliste (Kennzahlen und Prognose bleiben gesamt)
   const exp = progFixFilter ? expAll.filter(t => !!(CATS[t.category] && CATS[t.category].fixed) === (progFixFilter === "fix")) : expAll;
   renderProgToggles();
-  function normE(t) { return acc === "all" ? Math.abs(toChf(t.amount, t.bank)) : Math.abs(t.amount); }
-  function normI(t) { return acc === "all" ? toChf(t.amount, t.bank) : t.amount; }
+  function normE(t) { return acc === "all" ? Math.abs(toChf(effAmt(t), t.bank)) : Math.abs(effAmt(t)); }
+  function normI(t) { return acc === "all" ? toChf(effAmt(t), t.bank) : effAmt(t); }
   const monthExp = months.map(m => exp.filter(t=>mk(t.date)===m).reduce((s,t)=>s+normE(t),0));
   const monthInc = months.map(m => inc.filter(t=>mk(t.date)===m).reduce((s,t)=>s+normI(t),0));
   // Stats + forecast use all months for better averages
