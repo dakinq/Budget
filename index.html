@@ -704,6 +704,7 @@
             <span class="period-pill-chevron">▾</span>
           </button>
         </div>
+        <div id="prog-toggles" style="display:flex;gap:8px;flex-wrap:wrap;padding:12px 16px 0"></div>
         <div class="sec">
           <div class="sec-title" id="bar-chart-title">Monatsverlauf — Ausgaben</div>
           <div class="bar-wrap"><canvas id="bar-long" width="280" height="160" style="width:100%;height:auto"></canvas></div>
@@ -711,7 +712,7 @@
         </div>
         <div class="cards" id="prog-stats"></div>
         <div class="sec">
-          <div class="sec-title">Ausgaben nach Kategorie — Verlauf</div>
+          <div class="sec-title" id="cat-trend-title">Ausgaben nach Kategorie — Verlauf</div>
           <div id="cat-trend-list"></div>
         </div>
         <div class="sec">
@@ -3136,6 +3137,21 @@ addSwipeToClose("split-sheet", closeAllSheets);
 // catStates: key → "include" | "exclude" | undefined
 let catStates = {};
 let activePrognoseYear = null;
+let progFixFilter = null;   // null | "fix" | "var"
+let progView = "cat";       // "cat" | "group"
+
+function setProgFix(v) { progFixFilter = v; renderPrognose(); }
+function setProgView(v) { if (progView !== v) { progView = v; catStates = {}; } renderPrognose(); }
+
+function renderProgToggles() {
+  const seg = (opts, cur, fn) => `<div style="display:flex;background:var(--surface2);border-radius:10px;padding:2px;gap:2px">` +
+    opts.map(([val, label]) => `<button onclick="${fn}(${val === null ? "null" : "'" + val + "'"})" style="border:none;border-radius:8px;padding:7px 11px;font-size:13px;font-weight:600;cursor:pointer;background:${cur === val ? "var(--accent)" : "transparent"};color:${cur === val ? "#0f172a" : "var(--muted)"}">${label}</button>`).join("") + `</div>`;
+  const noGroups = groupNames().length === 0;
+  document.getElementById("prog-toggles").innerHTML =
+    seg([[null, "Alle"], ["fix", "🔒 Fix"], ["var", "🔄 Variabel"]], progFixFilter, "setProgFix") +
+    seg([["cat", "Kategorien"], ["group", "📂 Oberkategorien"]], progView, "setProgView") +
+    (progView === "group" && noGroups ? `<div style="width:100%;font-size:12px;color:var(--muted)">Noch keine Oberkategorien definiert (Kategorie bearbeiten → Oberkategorie).</div>` : "");
+}
 
 function selectPrognoseCat(key) {
   const cur = catStates[key];
@@ -3182,18 +3198,40 @@ function renderPrognose() {
   // Bar chart uses only months of the selected year
   const months = allMonths.filter(m=>m.startsWith(activePrognoseYear));
 
-  const exp = txs.filter(t=>t.amount<0);
+  const expAll = txs.filter(t=>t.amount<0);
   const inc = txs.filter(t=>t.amount>0);
+  // Fix/Variabel-Filter gilt für Diagramm, Legende und Verlaufsliste (Kennzahlen und Prognose bleiben gesamt)
+  const exp = progFixFilter ? expAll.filter(t => !!(CATS[t.category] && CATS[t.category].fixed) === (progFixFilter === "fix")) : expAll;
+  renderProgToggles();
   function normE(t) { return acc === "all" ? Math.abs(toChf(t.amount, t.bank)) : Math.abs(t.amount); }
   function normI(t) { return acc === "all" ? toChf(t.amount, t.bank) : t.amount; }
   const monthExp = months.map(m => exp.filter(t=>mk(t.date)===m).reduce((s,t)=>s+normE(t),0));
   const monthInc = months.map(m => inc.filter(t=>mk(t.date)===m).reduce((s,t)=>s+normI(t),0));
   // Stats + forecast use all months for better averages
-  const allMonthExp = allMonths.map(m => exp.filter(t=>mk(t.date)===m).reduce((s,t)=>s+normE(t),0));
+  const allMonthExp = allMonths.map(m => expAll.filter(t=>mk(t.date)===m).reduce((s,t)=>s+normE(t),0));
   const allMonthInc = allMonths.map(m => inc.filter(t=>mk(t.date)===m).reduce((s,t)=>s+normI(t),0));
   const summAcc = acc === "all" ? "zkb" : acc;
-  const allCatsMap = {...CATS};
+  // Datenreihen: einzelne Kategorien oder Oberkategorien
+  const groupOf = k => ((CATS[k] || {}).group || "").trim();
+  const serKey = t => progView === "group" ? "g:" + groupOf(t.category) : t.category;
+  const allCatsMap = {};
+  if (progView === "group") {
+    const best = {};
+    Object.keys(CATS).forEach(k => {
+      const g = "g:" + groupOf(k);
+      const tot = exp.filter(t => t.category === k).reduce((s, t) => s + normE(t), 0);
+      if (!best[g] || tot > best[g].total) best[g] = { total: tot, color: CATS[k].color };
+    });
+    Object.keys(best).forEach(g => {
+      const name = g.slice(2);
+      allCatsMap[g] = { label: name || "Ohne Oberkategorie", icon: name ? "📂" : "📁", color: best[g].color };
+    });
+  } else {
+    Object.assign(allCatsMap, CATS);
+  }
   const allCatKeys = Object.keys(allCatsMap);
+  const fixSuffix = progFixFilter === "fix" ? " · nur Fix" : progFixFilter === "var" ? " · nur Variabel" : "";
+  document.getElementById("cat-trend-title").textContent = (progView === "group" ? "Ausgaben nach Oberkategorie" : "Ausgaben nach Kategorie") + " — Verlauf" + fixSuffix;
   const barCanvas = document.getElementById("bar-long");
 
   // Determine which categories to show based on catStates
@@ -3204,7 +3242,7 @@ function renderPrognose() {
   const catBarData = allCatKeys.map(k => {
     const color = (allCatsMap[k] || {}).color || "#94a3b8";
     const values = months.map(m =>
-      exp.filter(t => mk(t.date) === m && t.category === k).reduce((s,t) => s + normE(t), 0)
+      exp.filter(t => mk(t.date) === m && serKey(t) === k).reduce((s,t) => s + normE(t), 0)
     );
     return { key: k, color, values };
   }).filter(c => c.values.some(v => v > 0));
@@ -3220,8 +3258,8 @@ function renderPrognose() {
   const visibleTotals = months.map((m, i) => visibleCatData.reduce((s, c) => s + c.values[i], 0));
   drawStackedBar(barCanvas, months.map(m => ml(m).split(" ")[0]), visibleCatData, visibleTotals);
   document.getElementById("bar-chart-title").textContent = hasFilter
-    ? (includedKeys.length > 0 ? "Monatsverlauf — Auswahl" : "Monatsverlauf — Gefiltert")
-    : "Monatsverlauf — Ausgaben";
+    ? (includedKeys.length > 0 ? "Monatsverlauf — Auswahl" : "Monatsverlauf — Gefiltert") + fixSuffix
+    : "Monatsverlauf — Ausgaben" + fixSuffix;
 
   document.getElementById("bar-legend").innerHTML = catBarData.map(c => {
     const cat = allCatsMap[c.key];
@@ -3231,7 +3269,7 @@ function renderPrognose() {
     if (state === "include") { border = "var(--accent)"; bg = `background:${cat.color}22;`; }
     if (state === "exclude") { border = "var(--red)"; bg = "background:rgba(239,68,68,0.08);"; }
     return `<div
-      onclick="selectPrognoseCat('${c.key}')"
+      onclick="selectPrognoseCat('${escJs(c.key)}')"
       class="legend-chip"
       style="${bg}border:2px solid ${border};color:${cat.color}">
       <span class="legend-chip-dot" style="background:${cat.color}"></span>
@@ -3242,7 +3280,7 @@ function renderPrognose() {
   const avg = allMonthExp.reduce((s,v)=>s+v,0) / allMonthExp.length;
   const avgInc = allMonthInc.reduce((s,v)=>s+v,0) / allMonthInc.length;
   const trend = allMonthExp.length >= 2 ? allMonthExp[allMonthExp.length-1] - allMonthExp[allMonthExp.length-2] : 0;
-  const avgFix = exp.filter(t => CATS[t.category] && CATS[t.category].fixed).reduce((s,t)=>s+normE(t),0) / allMonths.length;
+  const avgFix = expAll.filter(t => CATS[t.category] && CATS[t.category].fixed).reduce((s,t)=>s+normE(t),0) / allMonths.length;
   const savingsRate = avgInc > 0 ? ((avgInc - avg) / avgInc * 100).toFixed(0) : "—";
 
   document.getElementById("prog-stats").innerHTML = `
@@ -3255,20 +3293,20 @@ function renderPrognose() {
   `;
 
   const topCats = Object.keys(allCatsMap).map(k=>({
-    key:k, total: exp.filter(t=>t.category===k).reduce((s,t)=>s+normE(t),0)
+    key:k, total: exp.filter(t=>serKey(t)===k).reduce((s,t)=>s+normE(t),0)
   })).sort((a,b)=>b.total-a.total).filter(c=>c.total>0);
 
   document.getElementById("cat-trend-list").innerHTML = topCats.map(({key})=>{
     const c = allCatsMap[key];
     if (!c) return "";
-    const vals = allMonths.map(m => exp.filter(t=>mk(t.date)===m&&t.category===key).reduce((s,t)=>s+normE(t),0));
+    const vals = allMonths.map(m => exp.filter(t=>mk(t.date)===m&&serKey(t)===key).reduce((s,t)=>s+normE(t),0));
     const catAvg = vals.reduce((s,v)=>s+v,0)/vals.length;
     const catTrend = vals.length>=2 ? vals[vals.length-1]-vals[vals.length-2] : 0;
     const state = catStates[key];
     let rowBg = "";
     if (state === "include") rowBg = `background:${c.color}18;`;
     if (state === "exclude") rowBg = "background:rgba(239,68,68,0.06);";
-    return `<div onclick="selectPrognoseCat('${key}')" style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px;cursor:pointer;transition:background .15s;${rowBg}">
+    return `<div onclick="selectPrognoseCat('${escJs(key)}')" style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px;cursor:pointer;transition:background .15s;${rowBg}">
       <div style="width:36px;height:36px;border-radius:10px;background:${c.color}22;color:${c.color};display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0">${c.icon}</div>
       <div style="flex:1">
         <div style="font-size:14px;font-weight:600">${esc(c.label)}</div>
