@@ -3137,9 +3137,18 @@ function switchTab(idx) {
     }
   }, { passive: false });
 
+  // iOS bricht Gesten ab (App-Wechsel, Systemgesten, Benachrichtigung): dann kommt kein touchend.
+  // Ohne diesen Handler bleibt die Ansicht mitten im Wisch hängen (leicht verschoben).
+  wrapper.addEventListener("touchcancel", () => {
+    lockedOut = false; dragging = false; dx = 0;
+    slider.style.transition = "";
+    switchTab(activeTab);
+  }, { passive: true });
+
   wrapper.addEventListener("touchend", e => {
     const wasLocked = lockedOut;
     lockedOut = false;
+    slider.style.transition = "";
     if (!dragging || wasLocked) return;
     slider.style.transition = "";
     const dt = Date.now() - startT;
@@ -3151,9 +3160,26 @@ function switchTab(idx) {
     } else {
       switchTab(activeTab);
     }
-    dragging = false;
+    dragging = false; dx = 0;
   }, { passive: true });
 })();
+
+// ── Ansicht zurücksetzen, falls sie nach App-Wechsel / Tastatur verschoben hängt ──
+function resetViewState() {
+  slider.style.transition = "";
+  slider.style.transform = `translateX(-${activeTab * 100}%)`;
+  document.querySelectorAll(".bottom-sheet").forEach(sh => { sh.style.transform = ""; sh.style.transition = ""; });
+  window.scrollTo(0, 0);
+  document.documentElement.scrollTop = 0; document.body.scrollTop = 0;
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) resetViewState(); });
+window.addEventListener("pageshow", resetViewState);
+window.addEventListener("focus", resetViewState);
+window.addEventListener("orientationchange", () => setTimeout(resetViewState, 300));
+// Nach der Tastatur (iOS scrollt die Seite beim Fokussieren eines Feldes und lässt sie verschoben zurück)
+document.addEventListener("focusout", () => setTimeout(() => {
+  if (!document.activeElement || !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) window.scrollTo(0, 0);
+}, 80));
 
 // ── Mouse drag to switch tabs (Desktop) ──
 (function setupMouseSwipe() {
@@ -3220,6 +3246,10 @@ function addSwipeToClose(sheetId, closeFn) {
       sheet.style.transform = `translateY(${dy}px)`;
       sheet.style.transition = "none";
     }
+  }, { passive: true });
+
+  sheet.addEventListener("touchcancel", () => {
+    sheet.style.transform = ""; sheet.style.transition = ""; canSwipeClose = false;
   }, { passive: true });
 
   sheet.addEventListener("touchend", e => {
