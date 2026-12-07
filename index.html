@@ -354,6 +354,10 @@
       -webkit-overflow-scrolling: touch;
       touch-action: pan-y;
     }
+    /* Oberkategorie-Fenster: Kopf fix, nur die Liste scrollt (eigener Scroll-Bereich) */
+    #group-sheet { display: flex; flex-direction: column; overflow: hidden; touch-action: auto; max-height: 85vh; max-height: 85dvh; }
+    #group-sheet > .sheet-handle, #group-sheet > .sheet-header { flex-shrink: 0; }
+    #group-sheet .sheet-scroll-inner { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; touch-action: pan-y; }
   </style>
   <!-- Firebase SDKs -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
@@ -418,7 +422,7 @@
     <span class="sheet-title">Menü</span>
   </div>
   <div id="burger-sheet-content">
-    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Oberkategorien-Bearbeitung v5</div>
+    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Scroll-Fix v6</div>
     <div class="burger-row" onclick="closeBurgerThen(triggerUpload)">
       <span class="burger-row-icon">📂</span>
       <span>CSV importieren</span>
@@ -3273,42 +3277,43 @@ document.addEventListener("focusout", () => setTimeout(() => {
 })();
 
 // ── Sheet swipe-to-close (without scrolling background) ──
-function addSwipeToClose(sheetId, closeFn) {
+function addSwipeToClose(sheetId, closeFn, scrollSelector) {
   const sheet = document.getElementById(sheetId);
-  let startY = 0, startScrollTop = 0, canSwipeClose = false;
+  // Das Element, das tatsächlich scrollt (bei Fenstern mit eigener Liste die Liste, sonst das Fenster)
+  const scroller = () => (scrollSelector && sheet.querySelector(scrollSelector)) || sheet;
+  let startY = 0, canSwipeClose = false, dragged = false;
+
+  function resetSheet() { sheet.style.transform = ""; sheet.style.transition = ""; dragged = false; }
 
   sheet.addEventListener("touchstart", e => {
     startY = e.touches[0].clientY;
-    startScrollTop = sheet.scrollTop;
-    // Allow swipe-close only if at top of sheet scroll
-    canSwipeClose = sheet.scrollTop <= 0;
+    dragged = false;
+    // Schliessen per Wisch nur, wenn ganz oben (nichts mehr zum Hochscrollen)
+    canSwipeClose = scroller().scrollTop <= 0;
   }, { passive: true });
 
   sheet.addEventListener("touchmove", e => {
     const dy = e.touches[0].clientY - startY;
+    // Wurde während der Geste gescrollt (Liste nicht mehr ganz oben), gehört die Geste dem Scrollen
+    if (scroller().scrollTop > 0) { canSwipeClose = false; if (dragged) resetSheet(); return; }
     if (canSwipeClose && dy > 0) {
-      // Prevent background scroll by stopping propagation
       e.stopPropagation();
-      // Show sheet moving
       sheet.style.transform = `translateY(${dy}px)`;
       sheet.style.transition = "none";
+      dragged = true;
+    } else if (dragged) {
+      resetSheet(); // Finger wieder nach oben gezogen
     }
   }, { passive: true });
 
-  sheet.addEventListener("touchcancel", () => {
-    sheet.style.transform = ""; sheet.style.transition = ""; canSwipeClose = false;
-  }, { passive: true });
+  sheet.addEventListener("touchcancel", () => { resetSheet(); canSwipeClose = false; }, { passive: true });
 
   sheet.addEventListener("touchend", e => {
     const dy = e.changedTouches[0].clientY - startY;
-    const dt = Date.now();
-    sheet.style.transition = "";
-    if (canSwipeClose && (dy > 80 || (dy > 40 && (dt - Date.now()) < 300))) {
-      sheet.style.transform = "";
-      closeFn();
-    } else {
-      sheet.style.transform = "";
-    }
+    const shouldClose = canSwipeClose && dragged && dy > 80;
+    resetSheet();
+    canSwipeClose = false;
+    if (shouldClose) closeFn();
   }, { passive: true });
 }
 
@@ -3322,7 +3327,7 @@ addSwipeToClose("new-cat-sheet", closeNewCat);
 addSwipeToClose("cat-detail-sheet", closeAllSheets);
 addSwipeToClose("ignored-sheet", closeAllSheets);
 addSwipeToClose("split-sheet", closeAllSheets);
-addSwipeToClose("group-sheet", closeGroupSheet);
+addSwipeToClose("group-sheet", closeGroupSheet, ".sheet-scroll-inner");
 
 // ── Prognose ──
 // catStates: key → "include" | "exclude" | undefined
