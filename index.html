@@ -418,7 +418,7 @@
     <span class="sheet-title">Menü</span>
   </div>
   <div id="burger-sheet-content">
-    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Gutschriften v4</div>
+    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Oberkategorien-Bearbeitung v5</div>
     <div class="burger-row" onclick="closeBurgerThen(triggerUpload)">
       <span class="burger-row-icon">📂</span>
       <span>CSV importieren</span>
@@ -1932,9 +1932,11 @@ function openSettings() { renderSettings(); openSheet("settings-sheet"); }
 
 // ── Oberkategorien verwalten ──
 let _grpEditName = null; // null = neue Oberkategorie
+let _grpFromHome = false; // true: von der Startseite geöffnet → danach dorthin zurück
 let _grpSel = new Set();
 
-function openGroupSheet(name) {
+function openGroupSheet(name, fromHome) {
+  _grpFromHome = !!fromHome;
   _grpEditName = name;
   _grpSel = new Set(Object.keys(CATS).filter(k => name && (CATS[k].group || "").trim() === name));
   document.getElementById("group-sheet-title").textContent = name ? "📂 " + name : "📂 Neue Oberkategorie";
@@ -1967,6 +1969,7 @@ function toggleGroupCat(k) {
 }
 
 function closeGroupSheet() {
+  if (_grpFromHome) { _grpFromHome = false; closeAllSheets(); return; }
   document.getElementById("backdrop").classList.remove("open");
   document.querySelectorAll(".bottom-sheet").forEach(s => s.classList.remove("open"));
   openSettings();
@@ -2211,6 +2214,13 @@ function openCatDetail(catKey) {
 
     ${catKey !== 'unkategorisiert' && catKey !== 'sonstiges' ? `
     <div style="padding:16px 20px;border-bottom:1px solid var(--border)">
+      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:10px;font-weight:600">Oberkategorie</div>
+      <select onchange="setCatGroup('${catKey}', this.value)" style="width:100%;box-sizing:border-box;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:15px">
+        <option value="">— keine —</option>
+        ${groupNames().map(g => `<option value="${esc(g)}"${(c.group || "").trim() === g ? " selected" : ""}>📂 ${esc(g)}</option>`).join("")}
+      </select>
+    </div>
+    <div style="padding:16px 20px;border-bottom:1px solid var(--border)">
       <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:10px;font-weight:600">Betrags-Regeln</div>
       <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px">
         ${(c.rules || []).length ? c.rules.map((r, i) => `
@@ -2289,6 +2299,14 @@ function reCategorizeAll() {
     fsLog('Neu kategorisieren: keine Änderungen', 'info');
     showToast("✅ Alle Buchungen bereits aktuell");
   }
+}
+
+function setCatGroup(catKey, group) {
+  if (!CATS[catKey]) return;
+  CATS[catKey].group = group;
+  fsSaveCats(catKey).catch(function() { showToast("⚠️ Nicht gespeichert"); });
+  render(); renderSettings();
+  showToast(group ? "📂 Zu „" + group + "“ hinzugefügt" : "Oberkategorie entfernt");
 }
 
 function addRuleFromDetail(catKey) {
@@ -2744,6 +2762,7 @@ function render() {
       <span style="font-size:11px">📂</span>
       <span class="cat-name">${esc(g.name)}</span>
       <span class="cat-amt">${fmtSummary(-g.total, acc)}</span>
+      <span onclick="event.stopPropagation();openGroupSheet('${escJs(g.name)}', true)" title="Kategorien hinzufügen oder entfernen" style="margin-left:8px;font-size:13px;padding:2px 4px;cursor:pointer">✏️</span>
     </div>` + g.items.map(c => catRow(c, true)).join("")
   ).join("") + (grpList.length && ungrouped.length ? `<div style="font-size:10px;color:var(--muted);margin:6px 0 2px;text-transform:uppercase">Ohne Oberkategorie</div>` : "")
   + ungrouped.map(c => catRow(c, false)).join(""))
