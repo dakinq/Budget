@@ -422,7 +422,7 @@
     <span class="sheet-title">Menü</span>
   </div>
   <div id="burger-sheet-content">
-    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Diagramm-Highlight v8</div>
+    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Monatsvergleich v9</div>
     <div class="burger-row" onclick="closeBurgerThen(triggerUpload)">
       <span class="burger-row-icon">📂</span>
       <span>CSV importieren</span>
@@ -446,6 +446,10 @@
     <div class="burger-row" onclick="closeBurgerThen(removeDuplicates)">
       <span class="burger-row-icon">🧹</span>
       <span>Duplikate bereinigen</span>
+    </div>
+    <div class="burger-row" onclick="closeBurgerThen(openCompare)">
+      <span class="burger-row-icon">⚖️</span>
+      <span>Monate vergleichen</span>
     </div>
     <div class="burger-row" onclick="closeBurgerThen(fixDuplicateColors)">
       <span class="burger-row-icon">🎨</span>
@@ -510,6 +514,23 @@
     <span class="sheet-title">⚙️ Einstellungen</span>
   </div>
   <div class="sheet-scroll-inner" id="settings-content"></div>
+</div>
+
+<!-- COMPARE SHEET -->
+<div class="bottom-sheet" id="compare-sheet">
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-header">
+    <span class="sheet-title">⚖️ Monatsvergleich</span>
+    <button onclick="closeAllSheets()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
+  </div>
+  <div class="sheet-scroll-inner" style="padding:12px 16px 28px">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
+      <select id="cmp-a" onchange="setCmp('a',this.value)" style="flex:1;min-width:0;background:var(--surface2);color:var(--text);border:2px solid #94a3b8;border-radius:12px;padding:10px;font-size:15px;font-weight:600"></select>
+      <button onclick="swapCmp()" title="Tauschen" style="background:none;border:none;color:var(--accent);font-size:20px;cursor:pointer;padding:0 2px">⇄</button>
+      <select id="cmp-b" onchange="setCmp('b',this.value)" style="flex:1;min-width:0;background:var(--surface2);color:var(--text);border:2px solid var(--accent);border-radius:12px;padding:10px;font-size:15px;font-weight:600"></select>
+    </div>
+    <div id="cmp-body"></div>
+  </div>
 </div>
 
 <!-- GROUP SHEET -->
@@ -1945,6 +1966,110 @@ function removeSplit() {
 // ── Settings ──
 function openSettings() { renderSettings(); openSheet("settings-sheet"); }
 
+// ── Monatsvergleich ──
+let cmpA = null, cmpB = null, cmpMode = "cat";
+
+function cmpMonths() {
+  return [...new Set(filteredTxs().map(t => mk(t.date)))].sort();
+}
+
+function openCompare() {
+  const months = cmpMonths();
+  if (months.length < 2) { showToast("ℹ️ Für den Vergleich braucht es mindestens zwei Monate"); return; }
+  if (!months.includes(cmpA) || !months.includes(cmpB) || cmpA === cmpB) {
+    cmpB = activeMonth && months.includes(activeMonth) ? activeMonth : months[months.length - 1];
+    const i = months.indexOf(cmpB);
+    cmpA = i > 0 ? months[i - 1] : months[i + 1];
+  }
+  renderCompare();
+  openSheet("compare-sheet");
+}
+
+function setCmp(which, v) { if (which === "a") cmpA = v; else cmpB = v; renderCompare(); }
+function swapCmp() { const t = cmpA; cmpA = cmpB; cmpB = t; renderCompare(); }
+function setCmpMode(m) { cmpMode = m; renderCompare(); }
+
+function renderCompare() {
+  const months = cmpMonths();
+  const opts = sel => months.slice().reverse().map(m => `<option value="${m}"${m === sel ? " selected" : ""}>${ml(m)}</option>`).join("");
+  document.getElementById("cmp-a").innerHTML = opts(cmpA);
+  document.getElementById("cmp-b").innerHTML = opts(cmpB);
+
+  const acc = activeAccount, summAcc = acc === "all" ? "zkb" : acc;
+  const val = t => acc === "all" ? toChf(effAmt(t), t.bank) : effAmt(t);
+  const all = filteredTxs();
+  const stats = key => {
+    const r = { inc: 0, exp: 0, fix: 0, ser: {} };
+    all.filter(t => mk(t.date) === key).forEach(function(t) {
+      const v = val(t);
+      if (v > 0) { r.inc += v; return; }
+      const a = -v;
+      r.exp += a;
+      if (CATS[t.category] && CATS[t.category].fixed) r.fix += a;
+      const g = ((CATS[t.category] || {}).group || "").trim();
+      const sk = cmpMode === "group" ? "g:" + g : t.category;
+      r.ser[sk] = (r.ser[sk] || 0) + a;
+    });
+    return r;
+  };
+  const A = stats(cmpA), B = stats(cmpB);
+  const fm = v => fmtSummary(v, summAcc);
+  // good: true = Anstieg ist gut (Einnahmen, Bilanz), false = Anstieg ist schlecht (Ausgaben)
+  const delta = (a, b, upGood) => {
+    const d = b - a;
+    if (Math.abs(d) < 0.005) return `<span style="color:var(--muted)">±0</span>`;
+    const pct = a > 0 ? " (" + (d > 0 ? "+" : "−") + Math.abs(d / a * 100).toFixed(0) + " %)" : "";
+    const good = (d > 0) === upGood;
+    return `<span style="color:${good ? "var(--green)" : "var(--red)"};font-weight:700">${d > 0 ? "+" : "−"}${fm(Math.abs(d)).replace("CHF ", "").replace("€ ", "")}${pct}</span>`;
+  };
+  const sumRow = (label, a, b, upGood, strong) => `
+    <div style="display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:6px;align-items:center;padding:9px 0;border-bottom:1px solid var(--border);font-size:13px;${strong ? "font-weight:700" : ""}">
+      <span>${label}</span>
+      <span style="text-align:right">${fm(a)}</span>
+      <span style="text-align:right">${fm(b)}</span>
+    </div>
+    <div style="text-align:right;font-size:12px;padding:3px 0 6px;border-bottom:1px solid var(--border)">${delta(a, b, upGood)}</div>`;
+
+  // Datenreihen (Kategorien oder Oberkategorien)
+  const keys = [...new Set(Object.keys(A.ser).concat(Object.keys(B.ser)))];
+  const info = k => {
+    if (cmpMode === "group") { const n = k.slice(2); return { label: n || "Ohne Oberkategorie", icon: n ? "📂" : "📁", color: "#94a3b8" }; }
+    return CATS[k] || { label: k, icon: "📦", color: "#94a3b8" };
+  };
+  const rows = keys.map(k => ({ k: k, a: A.ser[k] || 0, b: B.ser[k] || 0 }))
+    .sort((x, y) => Math.abs(y.b - y.a) - Math.abs(x.b - x.a));
+  const maxV = Math.max(1, ...rows.map(r => Math.max(r.a, r.b)));
+  const bar = (v, color, lbl) => `<div style="display:flex;align-items:center;gap:6px;margin-top:3px">
+      <span style="width:34px;font-size:10px;color:var(--muted)">${lbl}</span>
+      <div style="flex:1;height:8px;background:var(--surface2);border-radius:4px;overflow:hidden"><div style="width:${(v / maxV * 100).toFixed(1)}%;height:100%;background:${color}"></div></div>
+      <span style="width:84px;text-align:right;font-size:11px;color:var(--muted)">${fm(v)}</span>
+    </div>`;
+  const la = ml(cmpA).split(" ")[0], lb = ml(cmpB).split(" ")[0];
+  const seg = (val2, label) => `<button onclick="setCmpMode('${val2}')" style="border:none;border-radius:8px;padding:7px 11px;font-size:13px;font-weight:600;cursor:pointer;background:${cmpMode === val2 ? "var(--accent)" : "transparent"};color:${cmpMode === val2 ? "#0f172a" : "var(--muted)"}">${label}</button>`;
+
+  document.getElementById("cmp-body").innerHTML = `
+    <div style="display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:6px;font-size:11px;font-weight:700;color:var(--muted);padding-bottom:4px">
+      <span></span><span style="text-align:right;color:#94a3b8">${ml(cmpA)}</span><span style="text-align:right;color:var(--accent)">${ml(cmpB)}</span>
+    </div>
+    ${sumRow("Einnahmen", A.inc, B.inc, true)}
+    ${sumRow("Ausgaben", A.exp, B.exp, false, true)}
+    ${sumRow("Bilanz", A.inc - A.exp, B.inc - B.exp, true, true)}
+    ${sumRow("🔒 Fixkosten", A.fix, B.fix, false)}
+    ${sumRow("🔄 Variabel", A.exp - A.fix, B.exp - B.fix, false)}
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:18px 0 8px">
+      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600">Ausgaben nach ${cmpMode === "group" ? "Oberkategorie" : "Kategorie"}</div>
+      <div style="display:flex;background:var(--surface2);border-radius:10px;padding:2px;gap:2px">${seg("cat", "Kategorien")}${seg("group", "📂 Ober")}</div>
+    </div>
+    ${rows.length ? rows.map(r => { const c = info(r.k); return `
+      <div style="padding:10px 0;border-bottom:1px solid var(--border)">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:600">
+          <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${c.color};margin-right:6px"></span>${c.icon} ${esc(c.label)}</span>
+          <span style="font-size:12px">${delta(r.a, r.b, false)}</span>
+        </div>
+        ${bar(r.a, "#94a3b8", la)}${bar(r.b, "var(--accent)", lb)}
+      </div>`; }).join("") : `<div style="color:var(--muted);font-size:13px">Keine Ausgaben in diesen Monaten</div>`}`;
+}
+
 // ── Oberkategorien verwalten ──
 let _grpEditName = null; // null = neue Oberkategorie
 let _grpFromHome = false; // true: von der Startseite geöffnet → danach dorthin zurück
@@ -3338,6 +3463,7 @@ addSwipeToClose("new-cat-sheet", closeNewCat);
 addSwipeToClose("cat-detail-sheet", closeAllSheets);
 addSwipeToClose("ignored-sheet", closeAllSheets);
 addSwipeToClose("split-sheet", closeAllSheets);
+addSwipeToClose("compare-sheet", closeAllSheets);
 addSwipeToClose("group-sheet", closeGroupSheet, ".sheet-scroll-inner");
 
 // ── Prognose ──
@@ -3372,6 +3498,7 @@ function renderProgToggles() {
   document.getElementById("prog-toggles").innerHTML =
     seg([[null, "Alle"], ["fix", "🔒 Fix"], ["var", "🔄 Variabel"]], progFixFilter, "setProgFix") +
     seg([["cat", "Kategorien"], ["group", "📂 Oberkategorien"]], progView, "setProgView") +
+    `<button onclick="openCompare()" style="border:none;border-radius:10px;padding:9px 13px;font-size:13px;font-weight:700;cursor:pointer;background:var(--surface2);color:var(--accent)">⚖️ Monate vergleichen</button>` +
     (progView === "group" && noGroups ? `<div style="width:100%;font-size:12px;color:var(--muted)">Noch keine Oberkategorien definiert (Kategorie bearbeiten → Oberkategorie).</div>` : "");
 }
 
