@@ -422,7 +422,7 @@
     <span class="sheet-title">Menü</span>
   </div>
   <div id="burger-sheet-content">
-    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Fenster-Stapel v12</div>
+    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Übertragung v14</div>
     <div class="burger-row" onclick="closeBurgerThen(triggerUpload)">
       <span class="burger-row-icon">📂</span>
       <span>CSV importieren</span>
@@ -446,6 +446,14 @@
     <div class="burger-row" onclick="closeBurgerThen(removeDuplicates)">
       <span class="burger-row-icon">🧹</span>
       <span>Duplikate bereinigen</span>
+    </div>
+    <div class="burger-row" onclick="closeBurgerThen(function(){openTransfer('send')})">
+      <span class="burger-row-icon">📤</span>
+      <span>Daten verschlüsselt senden</span>
+    </div>
+    <div class="burger-row" onclick="closeBurgerThen(function(){openTransfer('receive')})">
+      <span class="burger-row-icon">📥</span>
+      <span>Daten abholen</span>
     </div>
     <div class="burger-row" onclick="closeBurgerThen(openCompare)">
       <span class="burger-row-icon">⚖️</span>
@@ -514,6 +522,16 @@
     <span class="sheet-title">⚙️ Einstellungen</span>
   </div>
   <div class="sheet-scroll-inner" id="settings-content"></div>
+</div>
+
+<!-- TRANSFER SHEET -->
+<div class="bottom-sheet" id="transfer-sheet">
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
+  <div class="sheet-header">
+    <span class="sheet-title" id="transfer-title">🔐 Daten übertragen</span>
+    <button onclick="closeTopSheet()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
+  </div>
+  <div class="sheet-scroll-inner" style="padding:12px 16px 28px" id="transfer-body"></div>
 </div>
 
 <!-- COMPARE SHEET -->
@@ -1642,6 +1660,7 @@ function filteredTxs() {
 // verschwindet das erste nur und kommt beim Schliessen des zweiten wieder. Zuoberst = sichtbares Fenster.
 let sheetStack = [];
 let _catDetailKey = null;
+let _catDetailAll = false; // Buchungsliste im Kategorie-Detail: false = nur die neuesten
 
 function openSheet(id) {
   const idx = sheetStack.indexOf(id);
@@ -2006,6 +2025,193 @@ function removeSplit() {
 
 // ── Settings ──
 function openSettings() { renderSettings(); openSheet("settings-sheet"); }
+
+// ── Verschlüsselte Übertragung Handy ⇄ Laptop (über Firestore, Passwort-verschlüsselt) ──
+// Die Buchungen werden auf dem Gerät mit AES-256-GCM verschlüsselt (Schlüssel aus deinem Passwort, PBKDF2).
+// In Firestore liegt nur unlesbarer Text. Ohne das Passwort ist das Paket wertlos.
+const TR_CHUNK = 700000; // Zeichen pro Firestore-Dokument (Limit ~1 MB)
+function trCol() { return db.collection("shared").doc("data").collection("settings"); }
+
+function bytesToB64(u8) {
+  let out = "";
+  for (let i = 0; i < u8.length; i += 0x8000) out += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(out);
+}
+function b64ToBytes(b64) { const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
+
+async function trKey(password, salt) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt, iterations: 250000, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function trPipe(u8, stream) { return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(stream)).arrayBuffer()); }
+
+async function trEncrypt(obj, password) {
+  let bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let compressed = 0;
+  if (typeof CompressionStream !== "undefined") { bytes = await trPipe(bytes, new CompressionStream("gzip")); compressed = 1; }
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await trKey(password, salt);
+  const enc = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, bytes));
+  return { data: bytesToB64(enc), salt: bytesToB64(salt), iv: bytesToB64(iv), c: compressed };
+}
+async function trDecrypt(dataB64, meta, password) {
+  const key = await trKey(password, b64ToBytes(meta.salt));
+  let bytes;
+  try { bytes = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64ToBytes(meta.iv) }, key, b64ToBytes(dataB64))); }
+  catch (e) { throw new Error("WRONG_PASSWORD"); }
+  if (meta.c) bytes = await trPipe(bytes, new DecompressionStream("gzip"));
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+async function trDeletePackage() {
+  const col = trCol();
+  const m = await col.doc("transfer_meta").get();
+  const n = m.exists ? (m.data().chunks || 0) : 0;
+  for (let i = 0; i < n; i++) await col.doc("transfer_" + i).delete();
+  if (m.exists) await col.doc("transfer_meta").delete();
+}
+
+let transferMode = "send", transferMerge = true, transferCats = true, transferMeta = null;
+
+async function openTransfer(mode) {
+  if (!currentUser) { showToast("⚠️ Nicht eingeloggt"); return; }
+  transferMode = mode; transferMeta = null;
+  document.getElementById("transfer-title").textContent = mode === "send" ? "📤 Daten senden" : "📥 Daten abholen";
+  renderTransfer();
+  openSheet("transfer-sheet");
+  if (mode === "receive") {
+    try { const m = await trCol().doc("transfer_meta").get(); transferMeta = m.exists ? m.data() : false; }
+    catch (e) { transferMeta = false; showToast("⚠️ Cloud nicht erreichbar"); }
+    renderTransfer();
+  }
+}
+
+function renderTransfer() {
+  const inp = "width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px 14px;color:var(--text);font-size:16px;outline:none;margin-bottom:10px";
+  const btn = "width:100%;background:var(--accent);color:#0f172a;border:none;border-radius:12px;padding:13px;font-size:15px;font-weight:700;cursor:pointer;margin-top:4px";
+  const body = document.getElementById("transfer-body");
+  if (transferMode === "send") {
+    body.innerHTML = `
+      <div style="font-size:13px;color:var(--muted);line-height:1.6;margin-bottom:14px">
+        Schickt <strong style="color:var(--text)">${allTxs.length} Buchungen</strong> samt Kategorien, Keywords und Regeln an dein anderes Gerät.
+        Alles wird auf diesem Gerät mit deinem Passwort verschlüsselt, in der Cloud liegt nur unlesbarer Text.
+        <strong style="color:var(--text)">Merke dir das Passwort</strong>, es lässt sich nicht zurücksetzen.
+      </div>
+      <input id="tr-pw" type="password" autocomplete="new-password" placeholder="Passwort (mind. 6 Zeichen)" style="${inp}">
+      <input id="tr-pw2" type="password" autocomplete="new-password" placeholder="Passwort wiederholen" style="${inp}">
+      <button onclick="doSend()" style="${btn}">🔒 Verschlüsseln und senden</button>`;
+  } else if (transferMeta === null) {
+    body.innerHTML = `<div style="color:var(--muted);font-size:14px;padding:20px 0;text-align:center">Suche Paket in der Cloud…</div>`;
+  } else if (transferMeta === false) {
+    body.innerHTML = `<div style="color:var(--muted);font-size:14px;padding:20px 0;text-align:center;line-height:1.6">Kein Paket in der Cloud.<br>Sende die Daten zuerst auf dem anderen Gerät.</div>`;
+  } else {
+    const d = new Date(transferMeta.createdAt);
+    const seg = (on, fn, label) => `<button onclick="${fn}" style="flex:1;border:none;border-radius:8px;padding:9px 6px;font-size:13px;font-weight:600;cursor:pointer;background:${on ? "var(--accent)" : "transparent"};color:${on ? "#0f172a" : "var(--muted)"}">${label}</button>`;
+    body.innerHTML = `
+      <div style="padding:12px 14px;border-radius:12px;background:var(--surface2);margin-bottom:14px;font-size:13px;line-height:1.6">
+        📦 Paket vom <strong>${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}</strong><br>
+        <span style="color:var(--muted)">${transferMeta.count} Buchungen · wird nach dem Abholen aus der Cloud gelöscht</span>
+      </div>
+      <input id="tr-pw" type="password" autocomplete="current-password" placeholder="Passwort des Pakets" style="${inp}">
+      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600;margin:4px 0 6px">Buchungen</div>
+      <div style="display:flex;background:var(--surface2);border-radius:10px;padding:2px;gap:2px;margin-bottom:12px">
+        ${seg(transferMerge, "setTransferMerge(true)", "Zusammenführen")}${seg(!transferMerge, "setTransferMerge(false)", "Alle ersetzen")}
+      </div>
+      <label style="display:flex;align-items:center;gap:10px;font-size:14px;margin-bottom:14px;cursor:pointer">
+        <input type="checkbox" ${transferCats ? "checked" : ""} onchange="transferCats=this.checked" style="width:20px;height:20px;accent-color:var(--accent)">
+        Fehlende Kategorien ergänzen
+      </label>
+      <button onclick="doReceive()" style="${btn}">🔓 Abholen und entschlüsseln</button>
+      <button onclick="doDeletePackage()" style="width:100%;margin-top:8px;background:transparent;color:#f87171;border:1px solid #f8717144;border-radius:12px;padding:11px;font-size:14px;font-weight:600;cursor:pointer">Paket in der Cloud löschen</button>`;
+  }
+}
+function setTransferMerge(v) { transferMerge = v; const pw = (document.getElementById("tr-pw") || {}).value || ""; renderTransfer(); document.getElementById("tr-pw").value = pw; }
+
+async function doSend() {
+  const pw = document.getElementById("tr-pw").value, pw2 = document.getElementById("tr-pw2").value;
+  if (pw.length < 6) { showToast("⚠️ Passwort: mindestens 6 Zeichen"); return; }
+  if (pw !== pw2) { showToast("⚠️ Die Passwörter stimmen nicht überein"); return; }
+  showLoading("🔒 Verschlüssele…");
+  try {
+    const cats = {};
+    Object.entries(CATS).forEach(([k, c]) => { cats[k] = { label: c.label, icon: c.icon, color: c.color, kw: c.kw || [], fixed: !!c.fixed, rules: c.rules || [], group: c.group || "" }; });
+    const enc = await trEncrypt({ v: 1, txs: allTxs, cats: cats, groups: GROUPS }, pw);
+    const parts = [];
+    for (let i = 0; i < enc.data.length; i += TR_CHUNK) parts.push(enc.data.slice(i, i + TR_CHUNK));
+    showLoading("☁️ Lade hoch…");
+    await trDeletePackage();
+    const col = trCol();
+    for (let i = 0; i < parts.length; i++) await col.doc("transfer_" + i).set({ d: parts[i] });
+    await col.doc("transfer_meta").set({ v: 1, c: enc.c, salt: enc.salt, iv: enc.iv, chunks: parts.length, count: allTxs.length, createdAt: new Date().toISOString() });
+    hideLoading();
+    showToast("✅ Gesendet · jetzt am anderen Gerät abholen");
+    closeTopSheet();
+  } catch (e) {
+    hideLoading();
+    fsLog("doSend FEHLER: " + (e.code || e.message), "err");
+    showToast("❌ Senden fehlgeschlagen: " + (e.code || e.message || "Fehler"));
+  }
+}
+
+async function doReceive() {
+  const pw = document.getElementById("tr-pw").value;
+  if (!pw) { showToast("⚠️ Bitte das Passwort eingeben"); return; }
+  const run = async function() {
+    showLoading("📥 Hole Paket…");
+    try {
+      const col = trCol();
+      const ms = await col.doc("transfer_meta").get();
+      if (!ms.exists) throw new Error("NO_PACKAGE");
+      const meta = ms.data();
+      let data = "";
+      for (let i = 0; i < meta.chunks; i++) { const c = await col.doc("transfer_" + i).get(); if (!c.exists) throw new Error("INCOMPLETE"); data += c.data().d; }
+      showLoading("🔓 Entschlüssele…");
+      const payload = await trDecrypt(data, meta, pw);
+      if (!payload || !Array.isArray(payload.txs)) throw new Error("INVALID");
+
+      // Kategorien ergänzen (bestehende bleiben unverändert)
+      let addedCats = 0, groupsChanged = false;
+      if (transferCats) {
+        Object.entries(payload.cats || {}).forEach(([k, c]) => {
+          if (!CATS[k]) { CATS[k] = { label: c.label, icon: c.icon, color: c.color, kw: c.kw || [], fixed: !!c.fixed, rules: c.rules || [], group: c.group || "" }; addedCats++; }
+        });
+        (payload.groups || []).forEach(g => { if (!GROUPS.includes(g)) { GROUPS.push(g); groupsChanged = true; } });
+      }
+      // Buchungen: unbekannte Kategorie → „Nicht kategorisiert“
+      const incoming = payload.txs.map(t => { if (!CATS[t.category]) { t.category = "unkategorisiert"; t.manual = false; } return t; });
+      let added;
+      if (transferMerge) {
+        const cnt = {};
+        allTxs.forEach(e => { const k = dayKey(e.date) + "|" + e.amount + "|" + e.description; cnt[k] = (cnt[k] || 0) + 1; });
+        const fresh = incoming.filter(t => { const k = dayKey(t.date) + "|" + t.amount + "|" + t.description; if (cnt[k] > 0) { cnt[k]--; return false; } return true; });
+        allTxs = allTxs.concat(fresh); added = fresh.length;
+      } else { allTxs = incoming; added = incoming.length; }
+      saveTxs();
+      // Kategorien in die Cloud schreiben: ein Fehler hier darf das Abholen nicht blockieren
+      let cloudWarn = false;
+      try { if (addedCats) await fsSaveCats(); if (groupsChanged) await fsSaveSettings(); } catch (e) { cloudWarn = true; fsLog("doReceive: Kategorien nicht gespeichert: " + (e.code || e.message), "err"); }
+      await trDeletePackage();
+      hideLoading();
+      closeAllSheets(); render();
+      showToast(`✅ ${added} Buchung${added !== 1 ? "en" : ""} übernommen` + (addedCats ? ` · ${addedCats} Kategorie${addedCats !== 1 ? "n" : ""} ergänzt` : ""));
+      if (cloudWarn) setTimeout(() => showToast("⚠️ Neue Kategorien nur lokal – Menü → Kategorien zu Firestore hochladen"), 2500);
+    } catch (e) {
+      hideLoading();
+      const msg = e.message === "WRONG_PASSWORD" ? "Falsches Passwort" : e.message === "NO_PACKAGE" ? "Kein Paket gefunden" : e.message === "INCOMPLETE" ? "Paket unvollständig, bitte neu senden" : e.message === "INVALID" ? "Paket ungültig" : (e.code || e.message || "Fehler");
+      fsLog("doReceive FEHLER: " + msg, "err");
+      showToast("❌ " + msg);
+    }
+  };
+  if (transferMerge) await run();
+  else showConfirm("Alle Buchungen auf diesem Gerät durch das Paket ersetzen?", run);
+}
+
+function doDeletePackage() {
+  showConfirm("Das Paket in der Cloud löschen? Es kann dann nicht mehr abgeholt werden.", async function() {
+    try { await trDeletePackage(); showToast("🗑 Paket gelöscht"); closeTopSheet(); }
+    catch (e) { showToast("❌ " + (e.code || e.message)); }
+  });
+}
 
 // ── Monatsvergleich ──
 let cmpA = null, cmpB = null, cmpMode = "cat", cmpDetail = null, cmpSort = "amount"; // cmpSort: "amount" (grösste Ausgaben oben) | "delta" (grösste Veränderung oben)
@@ -2429,11 +2635,34 @@ function applyExchangeRate() {
 function openCatDetail(catKey) {
   const c = CATS[catKey];
   if (!c) return;
+  if (_catDetailKey !== catKey) _catDetailAll = false;
   const builtInKws = c.kw || [];
   const myKws = (CATS[catKey] && CATS[catKey].kw) ? CATS[catKey].kw : [];
   const txCount = expandSplits(allTxs).filter(t => t.category === catKey).length;
   const totalAmt = expandSplits(allTxs).filter(t => t.category === catKey && t.amount < 0)
     .reduce((s,t) => s + Math.abs(t.amount), 0);
+
+  // Einzelne Buchungen dieser Kategorie (zum gezielten Entfernen); aufgeteilte Buchungen werden über die Buchung selbst bearbeitet
+  const catTxIdx = [];
+  allTxs.forEach((t, i) => { if (t.category === catKey && !t.splits && !t.ignored) catTxIdx.push(i); });
+  catTxIdx.sort((a, b) => new Date(allTxs[b].date) - new Date(allTxs[a].date));
+  const splitCount = allTxs.filter(t => t.splits && t.splits.some(sp => sp.category === catKey)).length;
+  const shownIdx = _catDetailAll ? catTxIdx : catTxIdx.slice(0, 15);
+  const bookingsHtml = catKey === "unkategorisiert" ? "" : `
+    <div style="padding:4px 20px 16px">
+      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;margin:12px 0 4px;font-weight:600">Buchungen in dieser Kategorie (${catTxIdx.length})</div>
+      ${shownIdx.length ? shownIdx.map(function(i) {
+        const t = allTxs[i], d = new Date(t.date);
+        return `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
+          <div style="flex:1;min-width:0">
+            <div style="font-size:13px;word-break:break-word">${esc((t.description || "—").slice(0, 70))}</div>
+            <div style="font-size:11px;color:var(--muted)">${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()} · ${fmtAmount(t.amount, t.bank)}</div>
+          </div>
+          <button onclick="removeTxFromCat(${i},'${catKey}')" title="Aus dieser Kategorie entfernen" style="flex-shrink:0;background:transparent;border:1px solid #f8717166;color:var(--red);border-radius:8px;padding:6px 10px;font-size:12px;font-weight:600;cursor:pointer">✕ raus</button>
+        </div>`; }).join("") : `<div style="color:var(--muted);font-size:13px;padding:6px 0">Keine Buchungen</div>`}
+      ${catTxIdx.length > 15 ? `<button onclick="toggleCatDetailAll()" style="width:100%;margin-top:8px;background:var(--surface2);border:none;color:var(--accent);border-radius:10px;padding:9px;font-size:13px;font-weight:600;cursor:pointer">${_catDetailAll ? "Weniger anzeigen" : "Alle " + catTxIdx.length + " anzeigen"}</button>` : ""}
+      ${splitCount ? `<div style="font-size:11px;color:var(--muted);margin-top:8px">+ ${splitCount} aufgeteilte Buchung${splitCount !== 1 ? "en" : ""} (über die Buchung selbst bearbeiten)</div>` : ""}
+    </div>`;
 
   const removed = []; // keine eingebauten Keywords mehr
   const activeBuiltIn = builtInKws.filter(w => !removed.includes(w));
@@ -2513,6 +2742,7 @@ function openCatDetail(catKey) {
         <button onclick="addKwFromDetail('${catKey}')" style="background:var(--accent);color:#0f172a;border:none;border-radius:10px;padding:9px 14px;font-size:14px;font-weight:700;cursor:pointer">+</button>
       </div>
     </div>
+    ${bookingsHtml}
     ${(catKey !== 'sonstiges' && catKey !== 'unkategorisiert') ? `
     <div style="padding:0 20px 20px">
       <button onclick="deleteUserCat('${catKey}')" style="width:100%;background:transparent;border:1px solid var(--red);color:var(--red);border-radius:10px;padding:10px;font-size:14px;font-weight:600;cursor:pointer">
@@ -2593,10 +2823,18 @@ function addRuleFromDetail(catKey) {
 }
 
 function delRuleFromDetail(catKey, idx) {
-  if (!CATS[catKey] || !CATS[catKey].rules) return;
-  CATS[catKey].rules.splice(idx, 1);
-  fsSaveCats(catKey).catch(function(e){ showToast("⚠️ Nicht gespeichert"); });
-  openCatDetail(catKey);
+  const c = CATS[catKey]; if (!c || !c.rules || !c.rules[idx]) return;
+  const r = c.rules[idx];
+  const lose = txsLosingCat(catKey, t => kwMatch(t.description || "", r.kw) && amountInRule(r, t.amount), () => { c.rules.splice(idx, 1); }, () => { c.rules.splice(idx, 0, r); });
+  const go = function() {
+    c.rules.splice(idx, 1);
+    fsSaveCats(catKey).catch(function(e){ showToast("⚠️ Nicht gespeichert"); });
+    recatAfterRemoval(lose);
+    openCatDetail(catKey);
+    if (lose.length) showToast(`🗑 Regel gelöscht · ${lose.length} Buchung${lose.length !== 1 ? "en" : ""} aus der Kategorie entfernt`);
+  };
+  if (lose.length === 0) go();
+  else showConfirm(`Regel löschen? ${lose.length} Buchung${lose.length !== 1 ? "en verlieren" : " verliert"} dadurch diese Kategorie.`, go);
 }
 
 function addKwFromDetail(catKey) {
@@ -2624,11 +2862,49 @@ function restoreBuiltInKw(catKey, kw) {
   showToast(`✅ „${kw}" wiederhergestellt${count ? ` · ${count} Buchung${count!==1?"en":""} kategorisiert` : ""}`);
 }
 
-function delKwFromDetail(catKey, kw) {
-  removeUserKw(catKey, kw);
-  openCatDetail(catKey);
-  showToast(`🗑 „${kw}" entfernt`);
+// Welche Buchungen verlieren die Kategorie, wenn Keyword/Regel wegfällt? (nur die, die danach nicht mehr passen)
+function txsLosingCat(catKey, matchFn, removeTemp, restore) {
+  removeTemp();
+  const lose = [];
+  allTxs.forEach(function(t, i) {
+    if (!t.splits && t.category === catKey && matchFn(t) && categorize(t.description || "", t.amount) !== catKey) lose.push(i);
+  });
+  restore();
+  return lose;
 }
+// Entfernte Buchungen werden neu eingeordnet (andere Kategorie, falls ein anderes Keyword passt, sonst „Nicht kategorisiert“)
+function recatAfterRemoval(idxs) {
+  idxs.forEach(function(i) {
+    const t = allTxs[i];
+    t.category = categorize(t.description || "", t.amount);
+    t.manual = false;
+  });
+  if (idxs.length) { saveTxs(idxs); render(); }
+}
+
+function delKwFromDetail(catKey, kw) {
+  const c = CATS[catKey]; if (!c) return;
+  const old = (c.kw || []).slice();
+  const lose = txsLosingCat(catKey, t => kwMatch(t.description || "", kw), () => { c.kw = old.filter(k => k !== kw); }, () => { c.kw = old; });
+  const go = function() {
+    removeUserKw(catKey, kw);
+    recatAfterRemoval(lose);
+    openCatDetail(catKey);
+    showToast(`🗑 „${kw}" entfernt` + (lose.length ? ` · ${lose.length} Buchung${lose.length !== 1 ? "en" : ""} aus der Kategorie entfernt` : ""));
+  };
+  if (lose.length === 0) go();
+  else showConfirm(`Keyword „${kw}" löschen? ${lose.length} Buchung${lose.length !== 1 ? "en verlieren" : " verliert"} dadurch diese Kategorie (auch von Hand zugeordnete).`, go);
+}
+
+function removeTxFromCat(idx, catKey) {
+  const t = allTxs[idx]; if (!t) return;
+  t.category = "unkategorisiert";
+  t.manual = true; // bleibt draussen, auch bei „Neu kategorisieren“
+  saveTxs([idx]); render();
+  openCatDetail(catKey);
+  showToast("↩ Buchung aus der Kategorie entfernt");
+}
+function toggleCatDetailAll() { _catDetailAll = !_catDetailAll; openCatDetail(_catDetailKey); }
 
 function addKwFromInput(catKey) {
   const input = document.getElementById("kw-input-"+catKey);
@@ -3579,6 +3855,7 @@ addSwipeToClose("cat-detail-sheet", closeTopSheet);
 addSwipeToClose("ignored-sheet", closeTopSheet);
 addSwipeToClose("split-sheet", closeTopSheet);
 addSwipeToClose("compare-sheet", closeTopSheet);
+addSwipeToClose("transfer-sheet", closeTopSheet);
 addSwipeToClose("group-sheet", closeTopSheet, ".sheet-scroll-inner");
 
 // ── Prognose ──
