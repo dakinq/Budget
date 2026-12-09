@@ -422,7 +422,7 @@
     <span class="sheet-title">Menü</span>
   </div>
   <div id="burger-sheet-content">
-    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Monatsvergleich v9</div>
+    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Vergleich-Details v10</div>
     <div class="burger-row" onclick="closeBurgerThen(triggerUpload)">
       <span class="burger-row-icon">📂</span>
       <span>CSV importieren</span>
@@ -1967,7 +1967,7 @@ function removeSplit() {
 function openSettings() { renderSettings(); openSheet("settings-sheet"); }
 
 // ── Monatsvergleich ──
-let cmpA = null, cmpB = null, cmpMode = "cat";
+let cmpA = null, cmpB = null, cmpMode = "cat", cmpDetail = null; // cmpDetail: Key der Kategorie/Oberkategorie in der Detailansicht
 
 function cmpMonths() {
   return [...new Set(filteredTxs().map(t => mk(t.date)))].sort();
@@ -1981,13 +1981,16 @@ function openCompare() {
     const i = months.indexOf(cmpB);
     cmpA = i > 0 ? months[i - 1] : months[i + 1];
   }
+  cmpDetail = null;
   renderCompare();
   openSheet("compare-sheet");
 }
 
 function setCmp(which, v) { if (which === "a") cmpA = v; else cmpB = v; renderCompare(); }
 function swapCmp() { const t = cmpA; cmpA = cmpB; cmpB = t; renderCompare(); }
-function setCmpMode(m) { cmpMode = m; renderCompare(); }
+function setCmpMode(m) { cmpMode = m; cmpDetail = null; renderCompare(); }
+function openCmpDetail(k) { cmpDetail = k; renderCompare(); document.getElementById("compare-sheet").scrollTop = 0; }
+function closeCmpDetail() { cmpDetail = null; renderCompare(); }
 
 function renderCompare() {
   const months = cmpMonths();
@@ -2022,6 +2025,7 @@ function renderCompare() {
     const good = (d > 0) === upGood;
     return `<span style="color:${good ? "var(--green)" : "var(--red)"};font-weight:700">${d > 0 ? "+" : "−"}${fm(Math.abs(d)).replace("CHF ", "").replace("€ ", "")}${pct}</span>`;
   };
+  if (cmpDetail) { renderCmpDetail(all, val, fm, delta, summAcc); return; }
   const sumRow = (label, a, b, upGood, strong) => `
     <div style="display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:6px;align-items:center;padding:9px 0;border-bottom:1px solid var(--border);font-size:13px;${strong ? "font-weight:700" : ""}">
       <span>${label}</span>
@@ -2057,17 +2061,86 @@ function renderCompare() {
     ${sumRow("🔒 Fixkosten", A.fix, B.fix, false)}
     ${sumRow("🔄 Variabel", A.exp - A.fix, B.exp - B.fix, false)}
     <div style="display:flex;justify-content:space-between;align-items:center;margin:18px 0 8px">
-      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600">Ausgaben nach ${cmpMode === "group" ? "Oberkategorie" : "Kategorie"}</div>
+      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600">Ausgaben nach ${cmpMode === "group" ? "Oberkategorie" : "Kategorie"} · tippen für Details</div>
       <div style="display:flex;background:var(--surface2);border-radius:10px;padding:2px;gap:2px">${seg("cat", "Kategorien")}${seg("group", "📂 Ober")}</div>
     </div>
     ${rows.length ? rows.map(r => { const c = info(r.k); return `
-      <div style="padding:10px 0;border-bottom:1px solid var(--border)">
+      <div onclick="openCmpDetail('${escJs(r.k)}')" style="padding:10px 0;border-bottom:1px solid var(--border);cursor:pointer">
         <div style="display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:600">
           <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${c.color};margin-right:6px"></span>${c.icon} ${esc(c.label)}</span>
-          <span style="font-size:12px">${delta(r.a, r.b, false)}</span>
+          <span style="font-size:12px">${delta(r.a, r.b, false)} <span style="color:var(--muted);font-size:16px">›</span></span>
         </div>
         ${bar(r.a, "#94a3b8", la)}${bar(r.b, "var(--accent)", lb)}
       </div>`; }).join("") : `<div style="color:var(--muted);font-size:13px">Keine Ausgaben in diesen Monaten</div>`}`;
+}
+
+// Detailansicht: welche Buchungen verursachen den Unterschied einer Kategorie / Oberkategorie
+function renderCmpDetail(all, val, fm, delta, summAcc) {
+  const serOf = t => cmpMode === "group" ? "g:" + ((CATS[t.category] || {}).group || "").trim() : t.category;
+  const info = cmpMode === "group"
+    ? { label: cmpDetail.slice(2) || "Ohne Oberkategorie", icon: cmpDetail.slice(2) ? "📂" : "📁", color: "#94a3b8" }
+    : (CATS[cmpDetail] || { label: cmpDetail, icon: "📦", color: "#94a3b8" });
+  const items = key => all.filter(t => mk(t.date) === key && serOf(t) === cmpDetail && val(t) < 0);
+  const iA = items(cmpA), iB = items(cmpB);
+  // Summe der Kategorie = wirksame Beträge (nach Verrechnung von Gutschriften); einzelne Buchungen zeigen echte Beträge
+  const real = t => activeAccount === "all" ? toChf(t.amount, t.bank) : t.amount;
+  const sum = l => l.reduce((s, t) => s - val(t), 0);
+  const realSum = l => l.reduce((s, t) => s - real(t), 0);
+  const tA = sum(iA), tB = sum(iB);
+  const adjA = Math.max(0, realSum(iA) - tA), adjB = Math.max(0, realSum(iB) - tB); // verrechnete Gutschriften
+  const la = ml(cmpA), lb = ml(cmpB);
+
+  // Zusammenfassen nach Laden/Empfänger (Zahlen und Satzzeichen ignorieren), um den Verursacher zu sehen
+  const nk = t => ((t.description || "").toLowerCase().replace(/[0-9]+/g, " ").replace(/[^a-zäöüéèàç ]/g, " ").replace(/\s+/g, " ").trim().split(" ").slice(0, 3).join(" ")) || "(ohne Text)";
+  const map = {};
+  const add = (l, w) => l.forEach(function(t) {
+    const m = map[nk(t)] || (map[nk(t)] = { label: (t.description || "(ohne Text)").slice(0, 48), a: 0, b: 0, na: 0, nb: 0 });
+    m[w] += -real(t); m["n" + w]++;
+  });
+  add(iA, "a"); add(iB, "b");
+  if (adjA > 0.004 || adjB > 0.004) {
+    map["__credit"] = { label: "↩ Gutschriften verrechnet", a: -adjA, b: -adjB, na: adjA > 0.004 ? 1 : 0, nb: adjB > 0.004 ? 1 : 0, credit: true };
+  }
+  const rows = Object.values(map).sort((x, y) => Math.abs(y.b - y.a) - Math.abs(x.b - x.a));
+
+  const tag = r => r.credit ? "" : r.a === 0 ? `<span style="font-size:10px;background:#f8717122;color:var(--red);border-radius:6px;padding:1px 6px;margin-left:6px">neu</span>`
+    : r.b === 0 ? `<span style="font-size:10px;background:#4ade8022;color:var(--green);border-radius:6px;padding:1px 6px;margin-left:6px">entfällt</span>` : "";
+  const cnt = (n, v) => n ? `${n} × ${fm(v)}` : "—";
+
+  const list = (l, label, color, adj) => `
+    <div style="font-size:11px;font-weight:700;letter-spacing:0.5px;text-transform:uppercase;color:${color};margin:18px 0 6px">${label} · ${l.length} Buchung${l.length !== 1 ? "en" : ""} · ${fm(sum(l))}</div>
+    ${l.length ? l.slice().sort((x, y) => val(x) - val(y)).map(function(t) {
+      const d = new Date(t.date);
+      const netted = "";
+      const part = t._splitCount ? ` · ✂️ Teil ${t._splitIdx + 1}/${t._splitCount}` : "";
+      return `<div style="display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--border);font-size:13px">
+        <div style="min-width:0"><div style="word-break:break-word">${esc((t.description || "—").slice(0, 70))}</div>
+          <div style="font-size:11px;color:var(--muted)">${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}${part}${netted}</div></div>
+        <div style="font-weight:600;white-space:nowrap">${fmtAmount(t.amount, t.bank)}</div>
+      </div>`; }).join("") : `<div style="color:var(--muted);font-size:13px">Keine Buchungen</div>`}
+    ${adj > 0.004 ? `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);font-size:13px;color:var(--green)"><span>↩ Gutschriften verrechnet</span><span style="font-weight:600">−${fm(adj).replace("CHF ", "CHF ").replace("−", "")}</span></div>` : ""}`;
+
+  document.getElementById("cmp-body").innerHTML = `
+    <button onclick="closeCmpDetail()" style="background:none;border:none;color:var(--accent);font-size:14px;font-weight:600;cursor:pointer;padding:0 0 10px">‹ Zurück zum Vergleich</button>
+    <div style="padding:12px 14px;border-radius:12px;background:${info.color}22;border:2px solid ${info.color};margin-bottom:6px">
+      <div style="font-size:16px;font-weight:700;color:${info.color}">${info.icon} ${esc(info.label)}</div>
+      <div style="display:flex;justify-content:space-between;font-size:13px;margin-top:6px"><span style="color:var(--muted)">${la}</span><span>${fm(tA)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:13px;margin-top:2px"><span style="color:var(--muted)">${lb}</span><span>${fm(tB)}</span></div>
+      <div style="text-align:right;margin-top:4px;font-size:13px">Unterschied: ${delta(tA, tB, false)}</div>
+    </div>
+    <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600;margin:16px 0 6px">Was den Unterschied verursacht</div>
+    ${rows.length ? rows.map(r => `
+      <div style="padding:9px 0;border-bottom:1px solid var(--border)">
+        <div style="display:flex;justify-content:space-between;gap:8px;font-size:14px;font-weight:600">
+          <span style="min-width:0;word-break:break-word">${esc(r.label)}${tag(r)}</span>
+          <span style="font-size:12px;white-space:nowrap">${delta(r.a, r.b, false)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:3px">
+          <span>${la.split(" ")[0]}: ${cnt(r.na, r.a)}</span><span>${lb.split(" ")[0]}: ${cnt(r.nb, r.b)}</span>
+        </div>
+      </div>`).join("") : `<div style="color:var(--muted);font-size:13px">Keine Ausgaben</div>`}
+    ${list(iA, la, "#94a3b8", adjA)}
+    ${list(iB, lb, "var(--accent)", adjB)}`;
 }
 
 // ── Oberkategorien verwalten ──
