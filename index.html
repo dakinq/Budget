@@ -369,11 +369,11 @@
 <div id="loading"><div class="spinner"></div><div class="load-txt" id="load-txt">Laden…</div></div>
 <input type="file" id="csv-input" accept=".csv" />
 <div id="toast"></div>
-<div class="overlay-backdrop" id="backdrop" onclick="closeAllSheets()"></div>
+<div class="overlay-backdrop" id="backdrop" onclick="closeTopSheet()"></div>
 
 <!-- CATEGORY PICKER SHEET -->
 <div class="bottom-sheet" id="cat-picker">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header">
     <span class="sheet-title">Kategorie ändern</span>
   </div>
@@ -417,12 +417,12 @@
 
 <!-- BURGER MENU SHEET -->
 <div class="bottom-sheet" id="burger-sheet">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header">
     <span class="sheet-title">Menü</span>
   </div>
   <div id="burger-sheet-content">
-    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Vergleich-Sortierung v11</div>
+    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Fenster-Stapel v12</div>
     <div class="burger-row" onclick="closeBurgerThen(triggerUpload)">
       <span class="burger-row-icon">📂</span>
       <span>CSV importieren</span>
@@ -472,7 +472,7 @@
 
 <!-- FIRESTORE LOG SHEET -->
 <div class="bottom-sheet" id="fslog-sheet">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header" style="display:flex;align-items:center;justify-content:space-between;padding-right:20px">
     <span class="sheet-title">📋 Firestore Log</span>
     <button onclick="copyFsLog()" style="background:var(--accent);color:#0f172a;border:none;border-radius:8px;padding:6px 14px;font-size:13px;font-weight:700;cursor:pointer">Kopieren</button>
@@ -482,7 +482,7 @@
 
 <!-- PROGNOSE YEAR PICKER SHEET -->
 <div class="bottom-sheet" id="prog-year-picker-sheet">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header">
     <span class="sheet-title">Jahr wählen</span>
   </div>
@@ -491,7 +491,7 @@
 
 <!-- YEAR PICKER SHEET -->
 <div class="bottom-sheet" id="year-picker-sheet">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header">
     <span class="sheet-title">Jahr wählen</span>
   </div>
@@ -500,7 +500,7 @@
 
 <!-- MONTH PICKER SHEET -->
 <div class="bottom-sheet" id="month-picker-sheet">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header">
     <span class="sheet-title">Monat wählen</span>
   </div>
@@ -509,7 +509,7 @@
 
 <!-- SETTINGS SHEET -->
 <div class="bottom-sheet" id="settings-sheet">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header">
     <span class="sheet-title">⚙️ Einstellungen</span>
   </div>
@@ -518,10 +518,10 @@
 
 <!-- COMPARE SHEET -->
 <div class="bottom-sheet" id="compare-sheet">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header">
     <span class="sheet-title">⚖️ Monatsvergleich</span>
-    <button onclick="closeAllSheets()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
+    <button onclick="closeTopSheet()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
   </div>
   <div class="sheet-scroll-inner" style="padding:12px 16px 28px">
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
@@ -535,10 +535,10 @@
 
 <!-- GROUP SHEET -->
 <div class="bottom-sheet" id="group-sheet">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeGroupSheet()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header">
     <span class="sheet-title" id="group-sheet-title">📂 Oberkategorie</span>
-    <button onclick="closeGroupSheet()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
+    <button onclick="closeTopSheet()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
   </div>
   <div class="sheet-scroll-inner" style="padding:12px 16px 24px">
     <input id="group-name-input" placeholder="Name, z.B. Wohnen" autocomplete="off" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px 14px;color:var(--text);font-size:16px;outline:none;margin-bottom:14px">
@@ -551,18 +551,18 @@
 
 <!-- CATEGORY DETAIL SHEET -->
 <div class="bottom-sheet" id="cat-detail-sheet">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header">
     <span class="sheet-title" id="cat-detail-title">Kategorie</span>
     <button id="cat-detail-edit-btn" onclick="openEditCat()" style="background:none;border:1px solid var(--border);color:var(--muted);font-size:13px;font-weight:600;cursor:pointer;padding:5px 12px;border-radius:8px;margin-right:4px">✏️ Bearbeiten</button>
-    <button onclick="closeAllSheets()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
+    <button onclick="closeTopSheet()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
   </div>
   <div class="sheet-scroll-inner" id="cat-detail-content"></div>
 </div>
 
 <!-- NEW CATEGORY SHEET -->
 <div class="bottom-sheet" id="new-cat-sheet">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeNewCat()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header">
     <span class="sheet-title" id="new-cat-sheet-title">Neue Kategorie</span>
   </div>
@@ -598,10 +598,10 @@
 
 <!-- ── SPLIT SHEET ── -->
 <div class="bottom-sheet" id="split-sheet">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header">
     <span class="sheet-title">✂️ Buchung aufteilen</span>
-    <button onclick="closeAllSheets()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
+    <button onclick="closeTopSheet()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
   </div>
   <div class="sheet-scroll-inner" style="padding:12px 16px 24px">
     <div id="split-desc" style="font-size:12px;color:var(--muted);word-break:break-word;margin-bottom:4px"></div>
@@ -616,10 +616,10 @@
 
 <!-- ── IGNORED SHEET ── -->
 <div class="bottom-sheet" id="ignored-sheet">
-  <div class="sheet-handle" style="cursor:pointer" onclick="closeAllSheets()"></div>
+  <div class="sheet-handle" style="cursor:pointer" onclick="closeTopSheet()"></div>
   <div class="sheet-header">
     <span class="sheet-title">🚫 Ignorierte Buchungen</span>
-    <button onclick="closeAllSheets()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
+    <button onclick="closeTopSheet()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px">×</button>
   </div>
   <div class="sheet-scroll-inner" id="ignored-sheet-content" style="padding:0 0 24px"></div>
 </div>
@@ -1638,11 +1638,53 @@ function filteredTxs() {
 }
 
 // ── Sheets ──
+// Fenster-Stapel: Wird aus einem Fenster ein weiteres geöffnet (z.B. Einstellungen → Kategorie-Detail),
+// verschwindet das erste nur und kommt beim Schliessen des zweiten wieder. Zuoberst = sichtbares Fenster.
+let sheetStack = [];
+let _catDetailKey = null;
+
 function openSheet(id) {
+  const idx = sheetStack.indexOf(id);
+  if (idx >= 0) {
+    // schon im Stapel: darüberliegende Fenster schliessen, dieses (wieder) zeigen
+    sheetStack.slice(idx + 1).forEach(sid => document.getElementById(sid).classList.remove("open"));
+    sheetStack = sheetStack.slice(0, idx + 1);
+  } else {
+    const cur = sheetStack[sheetStack.length - 1];
+    if (cur) document.getElementById(cur).classList.remove("open");
+    sheetStack.push(id);
+  }
   document.getElementById("backdrop").classList.add("open");
   document.getElementById(id).classList.add("open");
 }
+
+function refreshSheet(id) {
+  if (id === "settings-sheet") renderSettings();
+  else if (id === "cat-detail-sheet" && _catDetailKey && CATS[_catDetailKey]) openCatDetail(_catDetailKey);
+  else if (id === "ignored-sheet") renderIgnoredSheet();
+}
+
+// Schliesst nur das oberste Fenster; darunterliegende kommen wieder zum Vorschein
+function closeTopSheet() {
+  const top = sheetStack[sheetStack.length - 1];
+  if (top === "compare-sheet" && cmpDetail) { closeCmpDetail(); return; } // Detailansicht zuerst zurück zur Liste
+  if (top === "group-sheet") _grpFromHome = false;
+  if (top === "new-cat-sheet") _newCatFromPicker = null;
+  if (!top) { closeAllSheets(); return; }
+  sheetStack.pop();
+  const el = document.getElementById(top);
+  el.classList.remove("open"); el.style.transform = ""; el.style.transition = "";
+  const prev = sheetStack[sheetStack.length - 1];
+  if (prev) {
+    refreshSheet(prev);
+    document.getElementById(prev).classList.add("open");
+  } else {
+    closeAllSheets();
+  }
+}
+
 function closeAllSheets() {
+  sheetStack = [];
   document.getElementById("backdrop").classList.remove("open");
   document.querySelectorAll(".bottom-sheet").forEach(s=>s.classList.remove("open"));
   pickerTxIndex = null;
@@ -1875,7 +1917,6 @@ function openSplitSheet() {
   document.getElementById("split-remove-btn").style.display = tx.splits ? "block" : "none";
   renderSplitRows();
   // cat-picker ausblenden, Backdrop bleibt
-  document.getElementById("cat-picker").classList.remove("open");
   openSheet("split-sheet");
 }
 
@@ -2171,7 +2212,6 @@ function openGroupSheet(name, fromHome) {
   document.getElementById("group-name-input").value = name || "";
   document.getElementById("group-delete-btn").style.display = name ? "block" : "none";
   renderGroupCatList();
-  document.querySelectorAll(".bottom-sheet").forEach(s => s.classList.remove("open"));
   openSheet("group-sheet");
 }
 
@@ -2196,12 +2236,7 @@ function toggleGroupCat(k) {
   renderGroupCatList();
 }
 
-function closeGroupSheet() {
-  if (_grpFromHome) { _grpFromHome = false; closeAllSheets(); return; }
-  document.getElementById("backdrop").classList.remove("open");
-  document.querySelectorAll(".bottom-sheet").forEach(s => s.classList.remove("open"));
-  openSettings();
-}
+function closeGroupSheet() { closeTopSheet(); }
 
 function saveGroup() {
   const name = document.getElementById("group-name-input").value.trim();
@@ -2335,7 +2370,7 @@ function unignoreTx(idx) {
     allTxs[idx].ignored = false;
     saveTxs(); render(); renderSettings(); renderIgnoredSheet();
     // If no more ignored, close the sheet
-    if (!allTxs.some(t => t.ignored)) closeAllSheets();
+    if (!allTxs.some(t => t.ignored)) closeTopSheet();
   }
 }
 function openIgnoredSheet() {
@@ -2372,7 +2407,7 @@ function renderIgnoredSheet() {
 
 function unignoreAll() {
   allTxs.forEach(t => { if (t.ignored) t.ignored = false; });
-  saveTxs(); render(); renderSettings(); closeAllSheets();
+  saveTxs(); render(); renderSettings(); closeTopSheet();
 }
 
 function updateRatePreview() {
@@ -2486,6 +2521,7 @@ function openCatDetail(catKey) {
     </div>` : ""}
   `;
 
+  _catDetailKey = catKey;
   openSheet("cat-detail-sheet");
 }
 
@@ -2643,9 +2679,7 @@ function openNewCat() {
   fillGroupList();
   selectedColor = firstFreeColor(null); // nur freie Farben vorschlagen (null, wenn alle vergeben sind)
   refreshColorPicker();
-  document.querySelectorAll(".bottom-sheet").forEach(s=>s.classList.remove("open"));
-  document.getElementById("backdrop").classList.add("open");
-  document.getElementById("new-cat-sheet").classList.add("open");
+  openSheet("new-cat-sheet");
 }
 
 function groupNames() {
@@ -2679,16 +2713,10 @@ function openEditCat() {
   fillGroupList();
   selectedColor = c.color || firstFreeColor(_editCatKey);
   refreshColorPicker();
-  document.querySelectorAll(".bottom-sheet").forEach(s=>s.classList.remove("open"));
-  document.getElementById("backdrop").classList.add("open");
-  document.getElementById("new-cat-sheet").classList.add("open");
+  openSheet("new-cat-sheet");
 }
 
-function closeNewCat() {
-  if (_newCatFromPicker !== null) { closeAllSheets(); return; }
-  closeAllSheets();
-  setTimeout(()=>{ renderSettings(); openSheet("settings-sheet"); }, 300);
-}
+function closeNewCat() { closeTopSheet(); }
 
 function colorDistance(a, b) {
   // Einfacher RGB-Abstand, um gleiche/sehr ähnliche Farben zu erkennen
@@ -2809,7 +2837,7 @@ function saveNewCat() {
     CATS[key].fixed = document.getElementById("new-cat-fixed-input").checked;
     CATS[key].group = document.getElementById("new-cat-group-input").value.trim();
     fsSaveCats(key).catch(function(e){ showToast("⚠️ Kategorie nicht gespeichert"); });
-    closeAllSheets(); render(); renderSettings();
+    closeTopSheet(); render(); renderSettings();
     showToast(`✅ „${name}" gespeichert`);
     return;
   }
@@ -2827,7 +2855,7 @@ function saveNewCat() {
     pickCat(key); // zeigt das Keyword-Popup und ordnet danach zu
     return;
   }
-  closeAllSheets(); render(); renderSettings();
+  closeTopSheet(); render(); renderSettings();
   showToast(`✅ „${name}" erstellt`);
 }
 
@@ -2845,8 +2873,7 @@ function _deleteUserCatConfirmed(key) {
     .then(function() { return fsUpdateLastModified(); })
     .catch(function(e){ fsLog('deleteCat FEHLER: ' + (e.code||e.message), 'err'); showToast("⚠️ Kategorie nicht gespeichert"); });
   render();
-  closeAllSheets();
-  setTimeout(() => { renderSettings(); openSheet("settings-sheet"); }, 300);
+  closeTopSheet();
   showToast("🗑 Kategorie gelöscht");
 }
 
@@ -3541,18 +3568,18 @@ function addSwipeToClose(sheetId, closeFn, scrollSelector) {
   }, { passive: true });
 }
 
-addSwipeToClose("cat-picker", closeAllSheets);
-addSwipeToClose("burger-sheet", closeAllSheets);
-addSwipeToClose("year-picker-sheet", closeAllSheets);
-addSwipeToClose("month-picker-sheet", closeAllSheets);
-addSwipeToClose("prog-year-picker-sheet", closeAllSheets);
-addSwipeToClose("settings-sheet", closeAllSheets);
-addSwipeToClose("new-cat-sheet", closeNewCat);
-addSwipeToClose("cat-detail-sheet", closeAllSheets);
-addSwipeToClose("ignored-sheet", closeAllSheets);
-addSwipeToClose("split-sheet", closeAllSheets);
-addSwipeToClose("compare-sheet", closeAllSheets);
-addSwipeToClose("group-sheet", closeGroupSheet, ".sheet-scroll-inner");
+addSwipeToClose("cat-picker", closeTopSheet);
+addSwipeToClose("burger-sheet", closeTopSheet);
+addSwipeToClose("year-picker-sheet", closeTopSheet);
+addSwipeToClose("month-picker-sheet", closeTopSheet);
+addSwipeToClose("prog-year-picker-sheet", closeTopSheet);
+addSwipeToClose("settings-sheet", closeTopSheet);
+addSwipeToClose("new-cat-sheet", closeTopSheet);
+addSwipeToClose("cat-detail-sheet", closeTopSheet);
+addSwipeToClose("ignored-sheet", closeTopSheet);
+addSwipeToClose("split-sheet", closeTopSheet);
+addSwipeToClose("compare-sheet", closeTopSheet);
+addSwipeToClose("group-sheet", closeTopSheet, ".sheet-scroll-inner");
 
 // ── Prognose ──
 // catStates: key → "include" | "exclude" | undefined
