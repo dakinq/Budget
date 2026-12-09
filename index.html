@@ -348,6 +348,41 @@
       background: none; border: none; color: var(--red); font-size: 16px; cursor: pointer; padding: 2px 4px;
     }
 
+    /* ════ Desktop-Ansicht (PC mit Maus und breitem Fenster) ════ */
+    html.desktop .tabs-wrapper { left: 0; right: 0; margin: 0 auto; max-width: 1680px; border-left: 1px solid var(--border); border-right: 1px solid var(--border); touch-action: auto; }
+    html.desktop .tabs-slider { display: grid; grid-template-columns: minmax(440px, 5fr) 7fr; transform: none !important; transition: none !important; }
+    html.desktop .screen { flex: none; width: auto; min-width: 0; padding-bottom: 24px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+    html.desktop .screen + .screen { border-left: 1px solid var(--border); }
+    html.desktop .screen::-webkit-scrollbar { display: block; width: 10px; }
+    html.desktop .screen::-webkit-scrollbar-thumb { background: var(--border); border-radius: 6px; border: 2px solid var(--bg); }
+    html.desktop .topbar { padding: 14px 24px; }
+    html.desktop .account-switcher { margin: 8px 24px 4px; }
+    html.desktop .month-picker-bar { padding: 8px 24px 4px; }
+    html.desktop .month-chips-bar { padding: 4px 24px 12px; flex-wrap: wrap; overflow-x: visible; }
+    html.desktop .cards { padding: 0 24px 16px; }
+    html.desktop #dashboard-screen .cards { grid-template-columns: repeat(4, 1fr); }
+    html.desktop #prog-stats { grid-template-columns: repeat(3, 1fr); }
+    html.desktop .sec { padding: 0 24px 20px; }
+    html.desktop #prog-toggles { padding-left: 24px !important; padding-right: 24px !important; }
+    html.desktop .card[onclick]:hover, html.desktop .period-pill:hover { border-color: var(--accent); }
+    html.desktop .tx-row:hover, html.desktop .cat-row:hover, html.desktop .burger-row:hover,
+    html.desktop #cat-picker .cat-pick-row:hover, html.desktop .settings-cat-block:hover { background: var(--surface2); }
+    html.desktop .account-btn:not(.active):hover, html.desktop .btn:hover, html.desktop .burger-btn:hover { background: var(--border); }
+    html.desktop .legend-chip:hover { filter: brightness(1.2); }
+    /* Fenster als zentrierte Dialoge statt Bottom-Sheets */
+    html.desktop .bottom-sheet {
+      left: 50%; right: auto; bottom: auto; top: 50%;
+      width: min(640px, 92vw); max-height: 86vh;
+      border-radius: 18px; border: 1px solid var(--border);
+      box-shadow: 0 24px 80px rgba(0,0,0,.55);
+      transform: translate(-50%, -46%) scale(.97); opacity: 0; pointer-events: none;
+      transition: transform .2s ease, opacity .2s ease; touch-action: auto;
+    }
+    html.desktop .bottom-sheet.open { transform: translate(-50%, -50%); opacity: 1; pointer-events: auto; }
+    html.desktop .sheet-handle { display: none; }
+    html.desktop #compare-sheet { width: min(780px, 94vw); }
+    html.desktop #group-sheet { max-height: 86vh; }
+
     /* Sheet inner scroll area */
     .sheet-scroll-inner {
       overflow-y: auto;
@@ -422,7 +457,7 @@
     <span class="sheet-title">Menü</span>
   </div>
   <div id="burger-sheet-content">
-    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Übertragung v14</div>
+    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · PC-Ansicht v15</div>
     <div class="burger-row" onclick="closeBurgerThen(triggerUpload)">
       <span class="burger-row-icon">📂</span>
       <span>CSV importieren</span>
@@ -454,6 +489,10 @@
     <div class="burger-row" onclick="closeBurgerThen(function(){openTransfer('receive')})">
       <span class="burger-row-icon">📥</span>
       <span>Daten abholen</span>
+    </div>
+    <div class="burger-row" onclick="closeBurgerThen(cycleViewMode)">
+      <span class="burger-row-icon">🖥</span>
+      <span id="view-mode-label">Ansicht: Automatisch</span>
     </div>
     <div class="burger-row" onclick="closeBurgerThen(openCompare)">
       <span class="burger-row-icon">⚖️</span>
@@ -794,6 +833,14 @@
 </div><!-- /tabs-wrapper -->
 
 <script>
+// ── Geräteerkennung: PC (breit + Maus) oder Handy/Tablet (Touch) ─────────
+let viewOverride = "auto"; // "auto" | "desktop" | "mobile"
+try { viewOverride = localStorage.getItem("finanzcheck_view") || "auto"; } catch(e) {}
+const DESKTOP_MQ = window.matchMedia ? window.matchMedia("(min-width: 900px) and (hover: hover) and (pointer: fine)") : { matches: false };
+function wantsDesktop() { return viewOverride === "desktop" ? true : viewOverride === "mobile" ? false : DESKTOP_MQ.matches; }
+function isDesktopMode() { return document.documentElement.classList.contains("desktop"); }
+document.documentElement.classList.toggle("desktop", wantsDesktop()); // sofort, damit nichts springt
+
 // ── Firebase ──────────────────────────────────────────────────────
 const firebaseConfig = {
   apiKey: "AIzaSyD5qkVEtJnC1-J2RokEynJvllKoEkH3bWI",
@@ -3154,6 +3201,12 @@ function _deleteUserCatConfirmed(key) {
 }
 
 // ── Burger menu ──
+// Am PC sind Übersicht und Prognose gleichzeitig sichtbar: beide aktuell halten
+function render() {
+  renderDashboard();
+  if (isDesktopMode()) renderPrognose();
+}
+
 function openBurger() {
   openSheet("burger-sheet");
 }
@@ -3177,7 +3230,7 @@ function updateAccountSwitcherInfo() {
 }
 
 // ── Render ──
-function render() {
+function renderDashboard() {
   const txs = filteredTxs();
   const acc = activeAccount;
 
@@ -3657,6 +3710,38 @@ document.getElementById("csv-input").addEventListener("change", async e=>{
 let activeTab = 0;
 const slider = document.getElementById("tabs-slider");
 
+function updateViewLabel() {
+  const el = document.getElementById("view-mode-label");
+  if (el) el.textContent = "Ansicht: " + (viewOverride === "desktop" ? "PC (fest)" : viewOverride === "mobile" ? "Handy (fest)" : "Automatisch");
+}
+function applyDeviceMode() {
+  const on = wantsDesktop(), was = isDesktopMode();
+  document.documentElement.classList.toggle("desktop", on);
+  updateViewLabel();
+  if (on === was) return;
+  closeAllSheets();
+  slider.style.transform = on ? "" : `translateX(-${activeTab * 100}%)`;
+  setTimeout(() => { render(); if (on || activeTab === 1) renderPrognose(); }, 50);
+}
+function cycleViewMode() {
+  viewOverride = viewOverride === "auto" ? "desktop" : viewOverride === "desktop" ? "mobile" : "auto";
+  try { localStorage.setItem("finanzcheck_view", viewOverride); } catch(e) {}
+  applyDeviceMode();
+  showToast("🖥 " + document.getElementById("view-mode-label").textContent);
+}
+if (DESKTOP_MQ.addEventListener) DESKTOP_MQ.addEventListener("change", applyDeviceMode);
+else if (DESKTOP_MQ.addListener) DESKTOP_MQ.addListener(applyDeviceMode);
+// Diagramme am PC bei Grössenänderung des Fensters neu zeichnen
+let _rszTimer = null;
+window.addEventListener("resize", () => {
+  if (!isDesktopMode()) return;
+  clearTimeout(_rszTimer);
+  _rszTimer = setTimeout(() => { render(); }, 200);
+});
+// Esc schliesst das oberste Fenster
+document.addEventListener("keydown", e => { if (e.key === "Escape" && sheetStack.length) closeTopSheet(); });
+updateViewLabel();
+
 function switchTab(idx) {
   activeTab = idx;
   slider.style.transform = `translateX(-${idx * 100}%)`;
@@ -3682,6 +3767,7 @@ function switchTab(idx) {
   }
 
   wrapper.addEventListener("touchstart", e => {
+    if (isDesktopMode()) return;
     if (document.querySelector(".bottom-sheet.open")) return;
     lockedOut = isHorizScrollTarget(e.target);
     if (lockedOut) return;
@@ -3765,6 +3851,7 @@ document.addEventListener("focusout", () => setTimeout(() => {
   const wrapper = document.querySelector(".tabs-wrapper");
 
   wrapper.addEventListener("mousedown", e => {
+    if (isDesktopMode()) return; // am PC sind beide Ansichten nebeneinander
     if (document.querySelector(".bottom-sheet.open")) return;
     // Only drag on the background, not on buttons/inputs
     if (e.target.closest("button, input, select, textarea, a")) return;
