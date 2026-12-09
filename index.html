@@ -422,7 +422,7 @@
     <span class="sheet-title">Menü</span>
   </div>
   <div id="burger-sheet-content">
-    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Vergleich-Details v10</div>
+    <div style="padding:6px 20px 2px;font-size:11px;color:var(--muted)">Version 2026-12-07 · Vergleich-Sortierung v11</div>
     <div class="burger-row" onclick="closeBurgerThen(triggerUpload)">
       <span class="burger-row-icon">📂</span>
       <span>CSV importieren</span>
@@ -1967,7 +1967,16 @@ function removeSplit() {
 function openSettings() { renderSettings(); openSheet("settings-sheet"); }
 
 // ── Monatsvergleich ──
-let cmpA = null, cmpB = null, cmpMode = "cat", cmpDetail = null; // cmpDetail: Key der Kategorie/Oberkategorie in der Detailansicht
+let cmpA = null, cmpB = null, cmpMode = "cat", cmpDetail = null, cmpSort = "amount"; // cmpSort: "amount" (grösste Ausgaben oben) | "delta" (grösste Veränderung oben)
+function cmpSortRows(rows) {
+  const key = r => cmpSort === "delta" ? Math.abs(r.b - r.a) : Math.max(r.a, r.b);
+  return rows.sort((x, y) => key(y) - key(x) || Math.min(y.a, y.b) - Math.min(x.a, x.b));
+}
+function cmpSortToggle() {
+  const b = (v, l) => `<button onclick="setCmpSort('${v}')" style="border:none;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:600;cursor:pointer;background:${cmpSort === v ? "var(--accent)" : "transparent"};color:${cmpSort === v ? "#0f172a" : "var(--muted)"}">${l}</button>`;
+  return `<div style="display:flex;background:var(--surface2);border-radius:10px;padding:2px;gap:2px">${b("amount", "Betrag")}${b("delta", "Änderung")}</div>`;
+}
+function setCmpSort(v) { cmpSort = v; renderCompare(); } // cmpDetail: Key der Kategorie/Oberkategorie in der Detailansicht
 
 function cmpMonths() {
   return [...new Set(filteredTxs().map(t => mk(t.date)))].sort();
@@ -2040,8 +2049,7 @@ function renderCompare() {
     if (cmpMode === "group") { const n = k.slice(2); return { label: n || "Ohne Oberkategorie", icon: n ? "📂" : "📁", color: "#94a3b8" }; }
     return CATS[k] || { label: k, icon: "📦", color: "#94a3b8" };
   };
-  const rows = keys.map(k => ({ k: k, a: A.ser[k] || 0, b: B.ser[k] || 0 }))
-    .sort((x, y) => Math.abs(y.b - y.a) - Math.abs(x.b - x.a));
+  const rows = cmpSortRows(keys.map(k => ({ k: k, a: A.ser[k] || 0, b: B.ser[k] || 0 })));
   const maxV = Math.max(1, ...rows.map(r => Math.max(r.a, r.b)));
   const bar = (v, color, lbl) => `<div style="display:flex;align-items:center;gap:6px;margin-top:3px">
       <span style="width:34px;font-size:10px;color:var(--muted)">${lbl}</span>
@@ -2060,9 +2068,13 @@ function renderCompare() {
     ${sumRow("Bilanz", A.inc - A.exp, B.inc - B.exp, true, true)}
     ${sumRow("🔒 Fixkosten", A.fix, B.fix, false)}
     ${sumRow("🔄 Variabel", A.exp - A.fix, B.exp - B.fix, false)}
-    <div style="display:flex;justify-content:space-between;align-items:center;margin:18px 0 8px">
-      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600">Ausgaben nach ${cmpMode === "group" ? "Oberkategorie" : "Kategorie"} · tippen für Details</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:18px 0 8px;gap:8px;flex-wrap:wrap">
+      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600">Ausgaben nach ${cmpMode === "group" ? "Oberkategorie" : "Kategorie"}</div>
       <div style="display:flex;background:var(--surface2);border-radius:10px;padding:2px;gap:2px">${seg("cat", "Kategorien")}${seg("group", "📂 Ober")}</div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:8px">
+      <span style="font-size:11px;color:var(--muted)">${cmpSort === "amount" ? "Grösste Ausgaben oben" : "Grösste Veränderung oben"} · tippen für Details</span>
+      ${cmpSortToggle()}
     </div>
     ${rows.length ? rows.map(r => { const c = info(r.k); return `
       <div onclick="openCmpDetail('${escJs(r.k)}')" style="padding:10px 0;border-bottom:1px solid var(--border);cursor:pointer">
@@ -2101,7 +2113,7 @@ function renderCmpDetail(all, val, fm, delta, summAcc) {
   if (adjA > 0.004 || adjB > 0.004) {
     map["__credit"] = { label: "↩ Gutschriften verrechnet", a: -adjA, b: -adjB, na: adjA > 0.004 ? 1 : 0, nb: adjB > 0.004 ? 1 : 0, credit: true };
   }
-  const rows = Object.values(map).sort((x, y) => Math.abs(y.b - y.a) - Math.abs(x.b - x.a));
+  const rows = cmpSortRows(Object.values(map));
 
   const tag = r => r.credit ? "" : r.a === 0 ? `<span style="font-size:10px;background:#f8717122;color:var(--red);border-radius:6px;padding:1px 6px;margin-left:6px">neu</span>`
     : r.b === 0 ? `<span style="font-size:10px;background:#4ade8022;color:var(--green);border-radius:6px;padding:1px 6px;margin-left:6px">entfällt</span>` : "";
@@ -2128,7 +2140,10 @@ function renderCmpDetail(all, val, fm, delta, summAcc) {
       <div style="display:flex;justify-content:space-between;font-size:13px;margin-top:2px"><span style="color:var(--muted)">${lb}</span><span>${fm(tB)}</span></div>
       <div style="text-align:right;margin-top:4px;font-size:13px">Unterschied: ${delta(tA, tB, false)}</div>
     </div>
-    <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600;margin:16px 0 6px">Was den Unterschied verursacht</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:16px 0 6px;gap:8px">
+      <span style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600">Was den Unterschied verursacht</span>
+      ${cmpSortToggle()}
+    </div>
     ${rows.length ? rows.map(r => `
       <div style="padding:9px 0;border-bottom:1px solid var(--border)">
         <div style="display:flex;justify-content:space-between;gap:8px;font-size:14px;font-weight:600">
